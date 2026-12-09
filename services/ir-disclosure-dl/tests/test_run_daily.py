@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sqlite3
 import sys
 from pathlib import Path
@@ -339,3 +340,26 @@ def test_process_pdf_downloads_leaves_event_pending_on_jpx_fetch_error(
     assert stats.pdf_pending_retry == 1
     assert stats.pdf_error == 0
     assert len(db.pending_tdnet_events(conn)) == 1
+
+
+def test_save_atomic_fsyncs_file_and_parent_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    synced: list[int] = []
+    real_fsync = os.fsync
+
+    def recording_fsync(fd: int) -> None:
+        synced.append(fd)
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", recording_fsync)
+    run_daily.save_atomic(tmp_path / "doc.pdf", b"x")
+    assert len(synced) == 2  # ファイル本体と親ディレクトリ
+
+
+def test_has_content_false_for_missing_and_zero_byte_files(tmp_path: Path) -> None:
+    assert run_daily.has_content(tmp_path / "missing") is False
+    empty = tmp_path / "empty"
+    empty.write_bytes(b"")
+    assert run_daily.has_content(empty) is False
+    full = tmp_path / "full"
+    full.write_bytes(b"x")
+    assert run_daily.has_content(full) is True
