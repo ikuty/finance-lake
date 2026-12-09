@@ -39,7 +39,7 @@ from pathlib import Path
 
 import jpx_disclosure_client
 from http_client import RetryingHttpClient
-from run_daily import date_hierarchy_dir, save_atomic
+from run_daily import date_hierarchy_dir, has_content, save_atomic
 
 DEFAULT_DATA_DIR = "/data/raw"
 DEFAULT_LOG_PATH = "/data/logs/backfill-reit.log"
@@ -139,7 +139,8 @@ def backfill_company(
             event_date_iso = disclosure_date_to_iso(match.disclosure_date)
             dest = date_hierarchy_dir(data_dir, event_date_iso) / edinet_code / basename
 
-            if dest.exists():
+            # PDFとメタデータJSON（最後に書く完了印）の両方に中身があるときだけ取得済みとする
+            if has_content(dest) and has_content(dest.with_suffix(".json")):
                 stats.kessan_skipped_existing += 1
                 continue
 
