@@ -60,7 +60,7 @@ from backfill_reit import (
     setup_logger,
 )
 from http_client import RetryingHttpClient
-from run_daily import date_hierarchy_dir, save_atomic
+from run_daily import date_hierarchy_dir, has_content, save_atomic
 
 DEFAULT_STAGING_DIR = "/data/staging/tanshin"
 DEFAULT_RAW_DIR = "/data/raw"
@@ -230,7 +230,7 @@ def backfill_company(
             event_date_iso = disclosure_date_to_iso(match.disclosure_date)
             dest = date_hierarchy_dir(data_dir, event_date_iso) / edinet_code / basename
 
-            if dest.exists() or (date_hierarchy_dir(raw_dir, event_date_iso) / edinet_code / basename).exists():
+            if has_content(dest) or has_content(date_hierarchy_dir(raw_dir, event_date_iso) / edinet_code / basename):
                 stats.kessan_skipped_existing += 1
                 continue
 

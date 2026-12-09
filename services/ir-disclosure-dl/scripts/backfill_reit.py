@@ -39,7 +39,7 @@ from pathlib import Path
 
 import jpx_disclosure_client
 from http_client import RetryingHttpClient
-from run_daily import date_hierarchy_dir, save_atomic
+from run_daily import date_hierarchy_dir, has_content, save_atomic
 
 DEFAULT_DATA_DIR = "/data/raw"
 DEFAULT_LOG_PATH = "/data/logs/backfill-reit.log"
@@ -129,7 +129,15 @@ def backfill_company(
 
     html = jpx_disclosure_client.fetch_company_page(client, sec_code)
     disclosures = jpx_disclosure_client.parse_kessan_disclosures(html)
-    kessan = [d for d in disclosures if jpx_disclosure_client.title_matches_kind(d.title, "kessan_tanshin")]
+    # iXBRL（`tse-re-t:`）へのリンクが付く行は、タイトルに「決算短信」が無くても決算短信として
+    # 扱う（阪急阪神リート(8977)の2024-01-24開示は「2023年11月期 決算期(REIT)」と誤記され、
+    # タイトル判定だけでは取得対象から漏れた。全62 REIT・3,006行を確認し、iXBRL付きで
+    # タイトルが合わないのはこの1件だけ、2026-12-09）。
+    kessan = [
+        d
+        for d in disclosures
+        if jpx_disclosure_client.title_matches_kind(d.title, "kessan_tanshin") or d.ixbrl_url
+    ]
     stats.kessan_found += len(kessan)
     logger.info(f"{edinet_code} {name} (sec_code={sec_code}): 決算短信{len(kessan)}件検出")
 
@@ -139,7 +147,8 @@ def backfill_company(
             event_date_iso = disclosure_date_to_iso(match.disclosure_date)
             dest = date_hierarchy_dir(data_dir, event_date_iso) / edinet_code / basename
 
-            if dest.exists():
+            # PDFとメタデータJSON（最後に書く完了印）の両方に中身があるときだけ取得済みとする
+            if has_content(dest) and has_content(dest.with_suffix(".json")):
                 stats.kessan_skipped_existing += 1
                 continue
 

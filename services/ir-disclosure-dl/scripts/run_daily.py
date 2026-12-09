@@ -137,10 +137,32 @@ def date_hierarchy_dir(base_dir: Path, date_str: str) -> Path:
 
 
 def save_atomic(path: Path, data: bytes) -> None:
+    """一時ファイルへ書き、fsyncしてから名前を置き換える。fsync無しで置き換えると、電源断・
+    クラッシュのときに「名前はあるが中身が0バイト」のファイルが残り得る（2026-10-11、
+    セントラル・リート(3488)のREIT決算短信16書類のPDF・iXBRL・JSONが0バイトで残り、
+    「ファイルがあればスキップ」の再実行でも取り直されなかった）。置き換え後は親ディレクトリも
+    fsyncして、名前の変更自体も永続化する。"""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = path.parent / (path.name + ".tmp")
-    tmp_path.write_bytes(data)
+    with open(tmp_path, "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
     os.replace(tmp_path, path)
+    dir_fd = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(dir_fd)
+    finally:
+        os.close(dir_fd)
+
+
+def has_content(path: Path) -> bool:
+    """ファイルが存在し、かつ中身が空でないか。0バイトのファイルは「取得済み」とみなさない
+    （過去の電源断等で残ったものを、バックフィルの再実行で取り直すため）。"""
+    try:
+        return path.stat().st_size > 0
+    except OSError:
+        return False
 
 
 def build_pdf_metadata(
