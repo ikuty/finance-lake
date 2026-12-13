@@ -5,3 +5,10 @@ files = ["scripts", "tests"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.coverage.run]
+source = ["scripts"]
+
+[tool.coverage.report]
+# カバレッジの下限（2026-12-13導入）。現在値から数ポイント下げた値。テストを足したら引き上げる。
+fail_under = 96
