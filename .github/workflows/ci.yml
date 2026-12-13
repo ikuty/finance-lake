@@ -9,7 +9,7 @@ name: finance-lake - CI
 #   - 必須チェックを集約ジョブ `check` の 1 つにでき、サービスの追加・削除でルールを触らずに済む。
 # 全サービスを毎回走らせる（各 1 分前後）。変更検出はしない。
 #
-# 各サービス: mypy --strict + pytest（finance-dwh-ci.yml と同じ構成）。
+# 各サービス: mypy --strict + pytest + カバレッジ下限（finance-dwh-ci.yml と同じ構成）。
 # mufg-corporate-actions は playwright が requirements.txt に含まれるが、ブラウザ本体の
 # インストールは不要（ユニットテストは例外型等を参照するのみで、ブラウザを起動しない）。
 #
@@ -54,8 +54,10 @@ jobs:
       - name: mypy --strict
         run: mypy
 
+      # カバレッジの下限は各サービスの pyproject.toml（[tool.coverage.report] fail_under）。
+      # 下回ると失敗する。
       - name: pytest
-        run: pytest -q
+        run: pytest -q --cov
 
   # ブランチ保護で必須にするのはこのジョブ 1 つ。matrix が 1 つでも失敗・キャンセルなら失敗する。
   check:
