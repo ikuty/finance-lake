@@ -6,6 +6,7 @@ import http.client
 import io
 import json
 import logging
+import shutil
 import socket
 import sqlite3
 import sys
@@ -1115,3 +1116,203 @@ def test_upload_report_to_s3_returns_none_and_logs_on_failure(
     with patch("fetch_documents.boto3.client", side_effect=RuntimeError("boto3 error")):
         url = fetch_documents.upload_report_to_s3(tmp_path / "edinet_index.db", TEST_LOGGER)
     assert url is None
+
+
+# --- load_api_key / setup_logger -----------------------------------------------
+
+
+def test_load_api_key_reads_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EDINET_API_KEY", "abc")
+    assert fetch_documents.load_api_key() == "abc"
+
+
+def test_load_api_key_raises_when_missing_or_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("EDINET_API_KEY", raising=False)
+    with pytest.raises(RuntimeError, match="EDINET_API_KEY"):
+        fetch_documents.load_api_key()
+    monkeypatch.setenv("EDINET_API_KEY", "")
+    with pytest.raises(RuntimeError):
+        fetch_documents.load_api_key()
+
+
+def test_setup_logger_creates_log_dir_and_is_idempotent(tmp_path: Path) -> None:
+    logger = logging.getLogger("edinet-dl")
+    for h in list(logger.handlers):
+        logger.removeHandler(h)
+        h.close()
+    log_path = tmp_path / "logs" / "x.log"
+    first = fetch_documents.setup_logger(str(log_path))
+    n = len(first.handlers)
+    assert fetch_documents.setup_logger(str(log_path)) is first
+    assert log_path.parent.is_dir() and n == len(first.handlers) == 2
+    for h in list(logger.handlers):
+        logger.removeHandler(h)
+        h.close()
+
+
+# --- run: 429 で中断 / 失敗の記録 -------------------------------------------------
+
+
+def _run_with_process_day(tmp_path: Path, side_effect: Any, monkeypatch: pytest.MonkeyPatch) -> tuple[
+    sqlite3.Connection, fetch_documents.RunStats
+]:
+    conn = fetch_documents.init_db(tmp_path / "index.db")
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+    client = fetch_documents.EdinetHttpClient()
+    with patch("fetch_documents.process_day", side_effect=side_effect):
+        stats = fetch_documents.run(
+            conn, client, "k", datetime.date(2026, 8, 13), datetime.date(2026, 8, 15),
+            delay=0, force=True, data_dir=tmp_path, logger=TEST_LOGGER, log_path="t.log", enabled_types=ALL_TYPES,
+        )
+    return conn, stats
+
+
+def test_run_aborts_remaining_days_when_rate_limited(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+
+    def fake(conn: object, client: object, date_str: str, *a: object, **k: object) -> int:
+        calls.append(date_str)
+        raise fetch_documents.RateLimitedError("429続く")
+
+    conn, stats = _run_with_process_day(tmp_path, fake, monkeypatch)
+    assert calls == ["2026-08-13"]  # 以降の日は叩かない
+    assert not fetch_documents.already_done(conn, "2026-08-14")
+    assert stats.days_failed == {}
+
+
+def test_run_records_failed_day_and_continues(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake(conn: object, client: object, date_str: str, *a: object, **k: object) -> int:
+        if date_str == "2026-08-14":
+            raise RuntimeError("boom")
+        return 0
+
+    conn, stats = _run_with_process_day(tmp_path, fake, monkeypatch)
+    assert stats.days_failed == {"2026-08-14": "boom"}
+    row = conn.execute("SELECT status FROM fetch_progress WHERE fileDate='2026-08-14'").fetchone()
+    assert row is not None and row[0] == "error"
+
+
+# --- main -----------------------------------------------------------------------
+
+
+class _FakeClient:
+    closed = False
+
+    def close(self) -> None:
+        _FakeClient.closed = True
+
+
+@pytest.fixture
+def main_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    monkeypatch.setenv("EDINET_API_KEY", "key")
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "i.db"))
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "raw"))
+    monkeypatch.setenv("LOG_PATH", str(tmp_path / "l" / "x.log"))
+    monkeypatch.delenv("SLACK_WEBHOOK_URL", raising=False)
+    monkeypatch.delenv("TIME_BUDGET_SECONDS", raising=False)
+    monkeypatch.delenv("DAYS_WINDOW", raising=False)
+    _FakeClient.closed = False
+    seen: dict[str, Any] = {"slack": []}
+
+    def fake_run(conn: object, client: object, api_key: str, start: datetime.date, end: datetime.date,
+                 delay: float, force: bool, data_dir: Path, logger: logging.Logger, log_path: str,
+                 enabled_types: set[int], time_budget_seconds: float) -> fetch_documents.RunStats:
+        seen.update(api_key=api_key, start=start, end=end, force=force, types=enabled_types,
+                    budget=time_budget_seconds, data_dir=data_dir)
+        return fetch_documents.RunStats(start=start, end=end)
+
+    monkeypatch.setattr(fetch_documents, "force_ipv4", lambda: None)
+    monkeypatch.setattr(fetch_documents, "setup_logger", lambda p: TEST_LOGGER)
+    monkeypatch.setattr(fetch_documents, "EdinetHttpClient", _FakeClient)
+    monkeypatch.setattr(fetch_documents, "run", fake_run)
+    monkeypatch.setattr(fetch_documents, "last_complete_day_jst", lambda: datetime.date(2026, 8, 20))
+    monkeypatch.setattr(fetch_documents, "upload_report_to_s3", lambda p, lg: None)
+    monkeypatch.setattr(fetch_documents, "send_slack_notification",
+                        lambda url, msg, lg: seen["slack"].append((url, msg)))
+    return seen
+
+
+def test_main_default_window_is_three_days_ending_yesterday(main_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "argv", ["fetch_documents"])
+    fetch_documents.main()
+    assert (main_env["start"], main_env["end"]) == (datetime.date(2026, 8, 18), datetime.date(2026, 8, 20))
+    assert main_env["types"] == {1, 2, 5} and main_env["api_key"] == "key" and _FakeClient.closed
+
+
+def test_main_days_option_and_env_default(main_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "argv", ["fetch_documents", "--days", "1"])
+    fetch_documents.main()
+    assert main_env["start"] == main_env["end"] == datetime.date(2026, 8, 20)
+    monkeypatch.setenv("DAYS_WINDOW", "5")
+    monkeypatch.setattr(sys, "argv", ["fetch_documents"])
+    fetch_documents.main()
+    assert main_env["start"] == datetime.date(2026, 8, 16)
+
+
+def test_main_start_and_end_date_override_days(main_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "argv", ["fetch_documents", "--start-date", "2026-08-01", "--end-date", "2026-08-03", "--days", "9"])
+    fetch_documents.main()
+    assert (main_env["start"], main_env["end"]) == (datetime.date(2026, 8, 1), datetime.date(2026, 8, 3))
+    monkeypatch.setattr(sys, "argv", ["fetch_documents", "--start-date", "2026-08-01"])
+    fetch_documents.main()
+    assert main_env["end"] == datetime.date(2026, 8, 20)  # 終了日省略は前日
+
+
+def test_main_passes_force_and_type_flags(main_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "argv", ["fetch_documents", "--force", "--csv", "--pdf"])
+    fetch_documents.main()
+    assert main_env["force"] is True and main_env["types"] == {2, 5}
+
+
+def test_main_zero_days_without_start_date_is_an_argument_error(main_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "argv", ["fetch_documents", "--days", "0"])
+    with pytest.raises(SystemExit) as e:
+        fetch_documents.main()
+    assert e.value.code == 2
+
+
+def test_main_requires_api_key(main_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("EDINET_API_KEY")
+    monkeypatch.setattr(sys, "argv", ["fetch_documents"])
+    with pytest.raises(RuntimeError, match="EDINET_API_KEY"):
+        fetch_documents.main()
+
+
+def test_main_closes_client_even_when_run_raises(main_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(*a: object, **k: object) -> fetch_documents.RunStats:
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(fetch_documents, "run", boom)
+    monkeypatch.setattr(sys, "argv", ["fetch_documents"])
+    with pytest.raises(RuntimeError):
+        fetch_documents.main()
+    assert _FakeClient.closed and main_env["slack"] == []
+
+
+def test_main_time_budget_from_env(main_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TIME_BUDGET_SECONDS", "123")
+    monkeypatch.setattr(sys, "argv", ["fetch_documents"])
+    fetch_documents.main()
+    assert main_env["budget"] == 123.0
+
+
+def test_main_slack_message_includes_report_url(main_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SLACK_WEBHOOK_URL", "https://hooks.example/x")
+    monkeypatch.setattr(fetch_documents, "upload_report_to_s3", lambda p, lg: "http://b.example/r.html")
+    monkeypatch.setattr(sys, "argv", ["fetch_documents"])
+    fetch_documents.main()
+    (url, msg), = main_env["slack"]
+    assert url == "https://hooks.example/x" and "edinet-dl 日次実行" in msg
+    assert msg.endswith("📊 バックフィル進捗レポート: http://b.example/r.html")
+
+
+def test_main_without_webhook_does_not_notify_and_tolerates_disk_error(
+    main_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(path: object) -> object:
+        raise OSError("x")
+
+    monkeypatch.setattr(shutil, "disk_usage", boom)
+    monkeypatch.setattr(sys, "argv", ["fetch_documents"])
+    fetch_documents.main()
+    assert main_env["slack"] == []
