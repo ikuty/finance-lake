@@ -1,0 +1,71 @@
+name: finance-lake - CI
+
+# push（main）と pull_request（base ブランチを問わない。dev/release/main 向けすべて）で実行。
+# Mac Mini には依存しない。
+#
+# サービスごとの CI（<service>-ci.yml）を 1 つに集約した（2026-12-13）。理由:
+#   - ブランチ保護（ruleset）で「CI の成功」を必須にするとき、paths フィルタで走らない
+#     ワークフローはチェックが報告されず、無関係な PR のマージが止まる。
+#   - 必須チェックを集約ジョブ `check` の 1 つにでき、サービスの追加・削除でルールを触らずに済む。
+# 全サービスを毎回走らせる（各 1 分前後）。変更検出はしない。
+#
+# 各サービス: mypy --strict + pytest（finance-dwh-ci.yml と同じ構成）。
+# mufg-corporate-actions は playwright が requirements.txt に含まれるが、ブラウザ本体の
+# インストールは不要（ユニットテストは例外型等を参照するのみで、ブラウザを起動しない）。
+#
+# services/jquants-validate は実行用スクリプト置き場で、requirements・テストが無いため対象外。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  service:
+    name: ${{ matrix.service }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service:
+          - edinet-dl
+          - ir-disclosure-dl
+          - jpx-daily-pdf-dl
+          - jquants-dl
+          - mufg-corporate-actions
+    defaults:
+      run:
+        working-directory: services/${{ matrix.service }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: services/${{ matrix.service }}/requirements*.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: mypy --strict
+        run: mypy
+
+      - name: pytest
+        run: pytest -q
+
+  # ブランチ保護で必須にするのはこのジョブ 1 つ。matrix が 1 つでも失敗・キャンセルなら失敗する。
+  check:
+    if: always()
+    needs: service
+    runs-on: ubuntu-latest
+    steps:
+      - name: All services passed
+        run: |
+          if [ "${{ needs.service.result }}" != "success" ]; then
+            echo "service jobs: ${{ needs.service.result }}"
+            exit 1
+          fi
