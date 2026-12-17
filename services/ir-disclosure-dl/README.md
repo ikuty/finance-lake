@@ -1,7 +1,7 @@
 # ir-disclosure-dl
 
 TDnet（適時開示情報閲覧サービス）を日次監視し、対象銘柄（普通株式発行体）の
-決算短信・業績予想の修正を検知する。検知した開示については、東証上場会社情報
+決算短信・予想の修正（業績予想・配当予想、REITの運用状況・分配金の予想）を検知する。検知した開示については、東証上場会社情報
 サービス（www2.jpx.co.jp）から対応するPDFを直接取得する。`finance-lake`レイク層
 モノレポ内の1サービス。設計の経緯・詳細は
 [docs/jpx_disclosure_design.md](./docs/jpx_disclosure_design.md)を参照。

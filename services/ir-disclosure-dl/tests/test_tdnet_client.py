@@ -68,6 +68,16 @@ def test_match_disclosure_kind_catches_non_contiguous_forecast_revision_title() 
     assert tdnet_client._match_disclosure_kind("業績予想(連結)の修正に関するお知らせ") == "forecast_revision"
 
 
+def test_match_disclosure_kind_catches_reit_and_dividend_forecast_revisions() -> None:
+    # REITは「業績予想」と書かない（いちごオフィスリート投資法人(8975)の2024-08-08の表題）
+    assert tdnet_client._match_disclosure_kind(
+        "2025 年 4 月期の運用状況および分配予想の上方修正のお知らせ"
+    ) == "forecast_revision"
+    assert tdnet_client._match_disclosure_kind("配当予想の修正に関するお知らせ") == "forecast_revision"
+    # 決算短信が優先（「…決算短信（REIT）」に修正の語は無いが、念のため順序も確かめる）
+    assert tdnet_client._match_disclosure_kind("2026年10月期 決算短信（REIT）") == "kessan_tanshin"
+
+
 def test_match_disclosure_kind_returns_none_for_unrelated_title() -> None:
     assert tdnet_client._match_disclosure_kind("代表取締役の異動に関するお知らせ") is None
 
