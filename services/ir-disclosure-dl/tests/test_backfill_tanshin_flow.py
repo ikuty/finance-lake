@@ -112,6 +112,25 @@ def test_disclosures_before_since_and_supplements_are_not_fetched(
     assert stats.kessan_found == 1 and downloads == ["pdf:140120250512000003.pdf"]
 
 
+def test_forecast_revision_kind_fetches_only_revisions_and_labels_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, downloads: list[str]
+) -> None:
+    items = [
+        _d("2026/06/17", "140120260617000001", title="2026年4月期 決算短信（REIT）"),
+        _d("2026/09/18", "140120260918000002", title="2026年10月期の運用状況及び分配金の予想の修正に関するお知らせ"),
+        _d("2026/09/18", "140120260918000003", title="資産の譲渡に関するお知らせ"),
+    ]
+    _patch_disclosures(monkeypatch, items)
+    stats = BackfillStats()
+    ok = bt.backfill_company(
+        None, COMPANY, tmp_path / "staging", tmp_path / "raw", "2026-06-01", False, False, 0.0,  # type: ignore[arg-type]
+        stats, LOGGER, bt.AbortGuard(), kind="forecast_revision",
+    )
+    assert ok and stats.kessan_found == 1 and downloads == ["pdf:140120260918000002.pdf"]
+    meta = json.loads(_dest(tmp_path, "2026", "09", "18", "140120260918000002.json").read_text(encoding="utf-8"))
+    assert meta["disclosure_kind"] == "forecast_revision"
+
+
 def test_existing_in_staging_or_raw_is_skipped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, downloads: list[str]) -> None:
     items = [_d("2025/05/12", "140120250512000001"), _d("2025/05/13", "140120250513000002")]
     _patch_disclosures(monkeypatch, items)
@@ -286,16 +305,40 @@ def test_main_passes_selected_company_and_options_to_run(main_env: Path, monkeyp
     seen: dict[str, object] = {}
 
     def fake_run(companies: list[dict[str, str]], data_dir: Path, raw_dir: Path, since: str, with_ixbrl: bool,
-                 dry_run: bool, delay: float, budget: float, logger: logging.Logger) -> BackfillStats:
+                 dry_run: bool, delay: float, budget: float, logger: logging.Logger,
+                 kind: str = "kessan_tanshin") -> BackfillStats:
         seen.update(codes=[c["sec_code"] for c in companies], since=since, with_ixbrl=with_ixbrl, dry_run=dry_run,
-                    data_dir=data_dir)
+                    data_dir=data_dir, kind=kind)
         return BackfillStats(companies_failed={"E00002": "x"})
 
     monkeypatch.setattr(bt, "run", fake_run)
     monkeypatch.setattr(sys, "argv", ["backfill_tanshin", "--sec-code", "13020", "--since", "2025-01-01", "--with-ixbrl", "--dry-run"])
     bt.main()
     assert seen == {"codes": ["13020"], "since": "2025-01-01", "with_ixbrl": True, "dry_run": True,
-                    "data_dir": main_env / "staging"}
+                    "data_dir": main_env / "staging", "kind": "kessan_tanshin"}
+
+
+def test_main_passes_kind_to_run(main_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, object] = {}
+
+    def fake_run(*args: object, kind: str = "kessan_tanshin", **kwargs: object) -> BackfillStats:
+        seen["kind"] = kind
+        return BackfillStats()
+
+    monkeypatch.setattr(bt, "run", fake_run)
+    monkeypatch.setattr(sys, "argv", ["backfill_tanshin", "--kind", "forecast_revision"])
+    bt.main()
+    assert seen == {"kind": "forecast_revision"}
+
+
+def test_main_refuses_forecast_revision_into_default_staging_dir(main_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # 決算短信と進捗ファイルを共有すると、決算短信で完了済みの会社が飛ばされるため
+    monkeypatch.setenv("STAGING_DIR", bt.DEFAULT_STAGING_DIR)
+    monkeypatch.setattr(bt, "run", lambda *a, **k: pytest.fail("runは呼ばれない"))
+    monkeypatch.setattr(sys, "argv", ["backfill_tanshin", "--kind", "forecast_revision"])
+    with pytest.raises(SystemExit) as e:
+        bt.main()
+    assert e.value.code == 1
 
 
 def test_main_exit_code_when_aborted(main_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
