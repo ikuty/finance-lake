@@ -40,6 +40,60 @@ def test_existing_destination_is_not_overwritten(tmp_path: Path) -> None:
     assert (st / "2026/05/10/E1/a.pdf").exists()
 
 
+def _doc(root: Path, date: str, code: str, docid: str, kind: str = "forecast_revision") -> Path:
+    y, m, d = date.split("-")
+    company = root / y / m / d / code
+    company.mkdir(parents=True, exist_ok=True)
+    (company / f"{docid}.pdf").write_bytes(b"%PDF")
+    (company / f"{docid}.json").write_text(
+        json.dumps({"edinet_code": code, "disclosure_kind": kind, "ixbrl_url": None}), encoding="utf-8"
+    )
+    return company
+
+
+def test_new_documents_are_added_to_an_existing_company_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 同じ日に決算短信（raw済み）と配当予想の修正（ステージング）を出した会社
+    st, raw = tmp_path / "st", tmp_path / "raw"
+    monkeypatch.setenv("MANIFEST_DIR", str(tmp_path / "manifest"))
+    _doc(raw, "2026-11-11", "E1", "T1", kind="kessan_tanshin")
+    _doc(st, "2026-11-11", "E1", "R1")
+    s = ps.promote_month(st, raw, "2026-11", dry_run=False)
+    assert (s.promoted, s.merged_docs, s.skipped_existing) == (0, 1, 0)
+    assert (raw / "2026/11/11/E1/R1.pdf").exists() and (raw / "2026/11/11/E1/R1.json").exists()
+    assert (raw / "2026/11/11/E1/T1.pdf").exists()
+    assert not (st / "2026/11").exists()
+    lines = (tmp_path / "manifest" / "raw-2026-11.jsonl").read_text(encoding="utf-8").splitlines()
+    assert [json.loads(x)["docid"] for x in lines] == ["R1"]
+    # 再実行しても何も起きない
+    assert ps.promote_month(st, raw, "2026-11", dry_run=False) == ps.PromoteStats()
+
+
+def test_document_already_in_raw_is_not_overwritten(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    st, raw = tmp_path / "st", tmp_path / "raw"
+    monkeypatch.setenv("MANIFEST_DIR", str(tmp_path / "manifest"))
+    _doc(raw, "2026-11-11", "E1", "R1")
+    (raw / "2026/11/11/E1/R1.pdf").write_bytes(b"raw")
+    _doc(st, "2026-11-11", "E1", "R1")
+    _doc(st, "2026-11-11", "E1", "R2")
+    s = ps.promote_month(st, raw, "2026-11", dry_run=False)
+    assert (s.merged_docs, s.skipped_existing) == (1, 0)
+    assert (raw / "2026/11/11/E1/R1.pdf").read_bytes() == b"raw"
+    assert (st / "2026/11/11/E1/R1.pdf").exists()  # 重なる書類はステージングに残る
+    assert (raw / "2026/11/11/E1/R2.json").exists()
+
+
+def test_merge_dry_run_moves_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    st, raw = tmp_path / "st", tmp_path / "raw"
+    monkeypatch.setenv("MANIFEST_DIR", str(tmp_path / "manifest"))
+    _doc(raw, "2026-11-11", "E1", "T1", kind="kessan_tanshin")
+    _doc(st, "2026-11-11", "E1", "R1")
+    assert ps.promote_month(st, raw, "2026-11", dry_run=True).merged_docs == 1
+    assert (st / "2026/11/11/E1/R1.json").exists() and not (raw / "2026/11/11/E1/R1.json").exists()
+    assert not (tmp_path / "manifest").exists()
+
+
 def test_dry_run_moves_nothing(tmp_path: Path) -> None:
     st, raw = tmp_path / "st", tmp_path / "raw"
     _mk(st, "2026-05-10", "E1")
@@ -92,7 +146,7 @@ def test_main_allow_incomplete_promotes_anyway(
     monkeypatch.setattr(sys, "argv", ["promote_staging", "--month", "2026-05", "--allow-incomplete"])
     ps.main()
     assert (raw / "2026/05/10/E1/a.pdf").exists()
-    assert "2026-05: 日付1日 昇格1社分 既存スキップ0" in capsys.readouterr().out
+    assert "2026-05: 日付1日 昇格1社分 既存の会社へ追加0件 既存スキップ0" in capsys.readouterr().out
 
 
 def test_main_promotes_months_in_order_when_complete(
