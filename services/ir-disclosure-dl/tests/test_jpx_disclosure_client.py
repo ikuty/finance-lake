@@ -280,3 +280,38 @@ def test_download_pdf_rejects_non_pdf_response() -> None:
 
     with pytest.raises(RuntimeError, match="PDF"):
         jpx_disclosure_client.download_pdf(_HtmlClient(), "https://example.com/a.pdf")
+
+
+@pytest.mark.parametrize(
+    "title,expected",
+    [
+        ("業績予想の修正に関するお知らせ", True),
+        ("業績予想(連結)の修正に関するお知らせ", True),
+        ("通期業績予想の上方修正に関するお知らせ", True),
+        ("配当予想の修正（増配）に関するお知らせ", True),
+        # REIT: いちごオフィスリート投資法人(8975)の2024-08-08の表題（JPXのPDFで確認、2026-12-17）
+        ("2025 年 4 月期の運用状況および分配予想の上方修正のお知らせ", True),
+        ("2026年10月期の運用状況及び分配金の予想の修正に関するお知らせ", True),
+        ("2026年10月期 決算短信（REIT）", False),
+        ("2026年11月の月次運用状況に関するお知らせ", False),
+        ("資産の譲渡に関するお知らせ", False),
+        ("代表取締役の異動に関するお知らせ", False),
+    ],
+)
+def test_is_forecast_revision_title(title: str, expected: bool) -> None:
+    assert jpx_disclosure_client.is_forecast_revision_title(title) is expected
+    assert jpx_disclosure_client.title_matches_kind(title, "forecast_revision") is expected
+
+
+def test_select_matching_disclosure_finds_reit_forecast_revision() -> None:
+    disclosures = [
+        jpx_disclosure_client.JpxDisclosure(
+            "2026/09/18", "資産の譲渡に関するお知らせ", "https://www2.jpx.co.jp/disc/89750/a.pdf"
+        ),
+        jpx_disclosure_client.JpxDisclosure(
+            "2026/09/18", "2026年10月期の運用状況及び分配金の予想の修正に関するお知らせ",
+            "https://www2.jpx.co.jp/disc/89750/b.pdf",
+        ),
+    ]
+    match = jpx_disclosure_client.select_matching_disclosure(disclosures, "2026-09-18", "forecast_revision")
+    assert match is not None and match.pdf_url.endswith("/b.pdf")

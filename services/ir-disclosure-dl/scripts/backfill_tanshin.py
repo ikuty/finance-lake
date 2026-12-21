@@ -15,7 +15,10 @@ backfill_reit.pyとの違い:
   - --since YYYY-MM-DD より前の開示は取得しない（既定 2024-03-01。取得量と所要時間の抑制）
   - メタデータJSONはrun_daily.build_pdf_metadataと同じキーに揃える（TDnet由来のtdnet_*は無いので省く）。
     出自が分かるよう source='tanshin_backfill' を付ける
-  - 決算短信以外（業績予想の修正など）は対象にしない（title_matches_kindでkessan_tanshinのみ）
+  - 既定は決算短信だけ。--kind forecast_revision で予想の修正（業績・配当・REITの運用状況/分配金、
+    判定はjpx_disclosure_client.is_forecast_revision_title）を取る（2026-12-17追加）。日次のTDnet監視が
+    REITの予想の修正を検知していなかった期間（〜2026-12-17）と、TDnetの一覧が残っていない古い日付の分を
+    埋めるため。進捗ファイルが決算短信のものと混ざらないよう、STAGING_DIRは別にする（既定と同じなら止める）
 
 既にファイルが存在する場合はスキップする（レイクのファイルの存在チェックで冪等）。
 
@@ -23,6 +26,9 @@ Usage:
     python3 backfill_tanshin.py --sec-code 79740            # 単一銘柄（検証用）
     python3 backfill_tanshin.py --sec-code 79740 --dry-run  # 検出だけ（ダウンロードしない）
     python3 backfill_tanshin.py --since 2025-01-01          # seedの全銘柄
+    STAGING_DIR=/data/staging/forecast_revision SEED_CSV_PATH=/app/seed/edinet_reit_issuers.csv \
+        python3 backfill_tanshin.py --kind forecast_revision --since 2026-06-01 --with-ixbrl --dry-run
+                                                            # REITの予想の修正（検出だけ）
 
 出力先はraw/ではなく**ステージング**（STAGING_DIR）。raw/に日付フォルダが出ると夜間の
 transformが時間予算なしでバックログ取り込みを始めるため、完了した月だけを
@@ -71,6 +77,7 @@ DEFAULT_SEED_CSV_PATH = "/app/seed/edinet_common_stock_issuers.csv"
 DEFAULT_REQUEST_DELAY = 1.0
 DEFAULT_TIME_BUDGET_SECONDS = 5.5 * 3600
 DEFAULT_SINCE = "2024-03-01"
+KINDS = ("kessan_tanshin", "forecast_revision")
 
 
 class BackfillAborted(Exception):
@@ -167,15 +174,22 @@ def load_tanshin_companies(csv_path: Path) -> list[dict[str, str]]:
     return out
 
 
+def matches_kind(title: str, kind: str) -> bool:
+    """バックフィル対象の表題か。決算短信は本体だけ（is_tanshin_title）。"""
+    if kind == "kessan_tanshin":
+        return is_tanshin_title(title)
+    return jpx_disclosure_client.title_matches_kind(title, kind)
+
+
 def build_metadata(
-    company: dict[str, str], match: jpx_disclosure_client.JpxDisclosure
+    company: dict[str, str], match: jpx_disclosure_client.JpxDisclosure, kind: str = "kessan_tanshin"
 ) -> dict[str, str | None]:
     """run_daily.build_pdf_metadataと同じキー（tdnet_*を除く）。"""
     return {
         "edinet_code": company["edinet_code"],
         "sec_code": company["sec_code"],
         "company_name": company["filer_name"],
-        "disclosure_kind": "kessan_tanshin",
+        "disclosure_kind": kind,
         "jpx_disclosure_date": match.disclosure_date,
         "jpx_title": match.title,
         "pdf_url": match.pdf_url,
@@ -196,6 +210,7 @@ def backfill_company(
     stats: BackfillStats,
     logger: logging.Logger,
     guard: AbortGuard,
+    kind: str = "kessan_tanshin",
 ) -> bool:
     """会社1社分を処理する。失敗が無く全件揃ったらTrue（進捗ファイルで完了扱いにする）。"""
     sec_code = company["sec_code"]
@@ -210,11 +225,11 @@ def backfill_company(
         raise
     guard.record_success(time.monotonic() - t0)
     disclosures = jpx_disclosure_client.parse_kessan_disclosures(html)
-    kessan = [d for d in disclosures if is_tanshin_title(d.title)]
+    kessan = [d for d in disclosures if matches_kind(d.title, kind)]
     in_range = [d for d in kessan if disclosure_date_to_iso(d.disclosure_date) >= since_iso]
     stats.kessan_found += len(in_range)
     logger.info(
-        f"{edinet_code} {name} (sec_code={sec_code}): 決算短信{len(kessan)}件検出"
+        f"{edinet_code} {name} (sec_code={sec_code}): {kind} {len(kessan)}件検出"
         f"（{since_iso}以降 {len(in_range)}件）"
     )
     if dry_run:
@@ -243,7 +258,7 @@ def backfill_company(
                 save_atomic(dest.parent / ixbrl_basename, ixbrl_body)
 
             # メタデータJSONは最後に書く（DWHはJSONをglobして対象を決めるため、PDFが揃ってから見せる）
-            metadata_json = json.dumps(build_metadata(company, match), ensure_ascii=False, indent=2).encode(
+            metadata_json = json.dumps(build_metadata(company, match, kind), ensure_ascii=False, indent=2).encode(
                 "utf-8"
             )
             save_atomic(dest.with_suffix(".json"), metadata_json)
@@ -274,6 +289,7 @@ def run(
     time_budget_seconds: float,
     logger: logging.Logger,
     guard: AbortGuard | None = None,
+    kind: str = "kessan_tanshin",
 ) -> BackfillStats:
     stats = BackfillStats()
     guard = guard or AbortGuard()
@@ -291,7 +307,8 @@ def run(
             before = (stats.kessan_found, stats.kessan_downloaded, stats.kessan_skipped_existing, stats.kessan_failed)
             try:
                 complete = backfill_company(
-                    client, company, data_dir, raw_dir, since_iso, with_ixbrl, dry_run, delay, stats, logger, guard
+                    client, company, data_dir, raw_dir, since_iso, with_ixbrl, dry_run, delay, stats, logger, guard,
+                    kind=kind,
                 )
                 stats.companies_processed += 1
                 if complete and not dry_run:
@@ -317,7 +334,11 @@ def main() -> None:
     parser.add_argument("--sec-code", type=str, help="単一銘柄のみを対象にする（検証用、5桁）")
     parser.add_argument("--since", type=str, default=DEFAULT_SINCE, help=f"この開示日以降のみ取得 YYYY-MM-DD（既定{DEFAULT_SINCE}）")
     parser.add_argument("--with-ixbrl", action="store_true", help="iXBRL(.htm)も取得する（既定は取得しない）")
-    parser.add_argument("--dry-run", action="store_true", help="決算短信の検出だけ行い、ダウンロードしない")
+    parser.add_argument("--dry-run", action="store_true", help="検出だけ行い、ダウンロードしない")
+    parser.add_argument(
+        "--kind", choices=KINDS, default="kessan_tanshin",
+        help="取得する開示の種類（既定 kessan_tanshin。forecast_revision は予想の修正。STAGING_DIRを別にすること）",
+    )
     args = parser.parse_args()
 
     data_dir = Path(os.environ.get("STAGING_DIR", DEFAULT_STAGING_DIR))
@@ -328,6 +349,10 @@ def main() -> None:
     time_budget_seconds = float(os.environ.get("TIME_BUDGET_SECONDS", DEFAULT_TIME_BUDGET_SECONDS))
 
     logger = setup_logger(log_path)
+    if args.kind != "kessan_tanshin" and data_dir == Path(DEFAULT_STAGING_DIR):
+        # 進捗ファイル（_progress.json）を共有すると、決算短信で完了済みの会社が飛ばされる
+        logger.error(f"--kind {args.kind} はSTAGING_DIRを既定（{DEFAULT_STAGING_DIR}）以外にしてください")
+        sys.exit(1)
     data_dir.mkdir(parents=True, exist_ok=True)
 
     companies = load_tanshin_companies(seed_csv_path)
@@ -337,10 +362,11 @@ def main() -> None:
             logger.error(f"sec_code={args.sec_code}はseedに存在しません")
             sys.exit(1)
 
-    logger.info(f"対象{len(companies)}社の決算短信バックフィルを開始（{args.since}以降、dry_run={args.dry_run}）")
+    logger.info(f"対象{len(companies)}社の{args.kind}バックフィルを開始（{args.since}以降、dry_run={args.dry_run}）")
     try:
         stats = run(
-            companies, data_dir, raw_dir, args.since, args.with_ixbrl, args.dry_run, delay, time_budget_seconds, logger
+            companies, data_dir, raw_dir, args.since, args.with_ixbrl, args.dry_run, delay, time_budget_seconds, logger,
+            kind=args.kind,
         )
     except BackfillAborted as e:
         logger.error(f"自動中断: {e}。進捗は保存済み。間隔をあけて再実行してください")
@@ -348,7 +374,7 @@ def main() -> None:
     logger.info(
         f"完了: 会社{stats.companies_processed}/{len(companies)}社処理 "
         f"(失敗{len(stats.companies_failed)}社) / "
-        f"決算短信 検出{stats.kessan_found}件 "
+        f"{args.kind} 検出{stats.kessan_found}件 "
         f"新規取得{stats.kessan_downloaded}件 "
         f"既存スキップ{stats.kessan_skipped_existing}件 "
         f"失敗{stats.kessan_failed}件"

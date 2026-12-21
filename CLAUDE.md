@@ -11,8 +11,10 @@
 finance-lake/
 ├── services/             # サービスごとに自己完結（scripts/tests/docker/systemd/docs等）
 ├── docs/
-│   └── mac_mini_setup_runbook.md   # 実行基盤（Mac Mini）自体のセットアップ
-├── .github/workflows/    # サービスごとにワークフローを分け、pathsフィルタで対象を絞る
+│   ├── mac_mini_setup_runbook.md   # 実行基盤（Mac Mini）自体のセットアップ
+│   └── backup_runbook.md           # レイク生データのバックアップ手順
+├── systemd/              # サービス共通のunit（共有シャットダウン・tailscale-update）
+├── .github/workflows/    # CIはci.yml 1本（全サービス）。build-push・deployはサービスごとにpathsフィルタ
 └── CLAUDE.md             # このファイル（レイヤ全体の方針）
 ```
 
@@ -28,6 +30,11 @@ finance-lake/
 - **レイク層内のサービス同士**は変更頻度・安定性が近いため同一モノレポにまとめる。
 - 依存追加は慎重に判断し、標準ライブラリで完結できるならそちらを優先する
   （over engineering回避）。Python 3.12・`mypy --strict`・`pytest`を既定とする。
+  カバレッジの下限を各サービスの`pyproject.toml`（`[tool.coverage.report] fail_under`）に
+  置き、下回るとCIが落ちる（2026-12-13導入）。
+- **CIは`.github/workflows/ci.yml`に集約**（2026-12-13）。全サービスを毎回実行し、
+  ブランチ保護の必須チェックは集約ジョブ`check`の1つだけにする（pathsフィルタで走らない
+  ワークフローは必須チェックを報告できず、無関係なPRのマージが止まるため）。
 
 ## 実行基盤（共有インフラ）
 
@@ -41,8 +48,10 @@ finance-lake/
   電源ON〜OFFの時間枠内で処理を終えシャットダウンする必要がある。
 - 実行方式はsystemdタイマーに統一（`OnCalendar`＋`Persistent=true`、`OnBootSec`は
   不採用）。シャットダウンは各サービスのunitでは行わず、共有unit
-  `systemd/finance-lake-shutdown.service`が`After=`で全サービス（`finance-dwh`側の
-  `finance-dwh-transform.service`含む）を列挙し待機してから実行する。
+  `systemd/finance-lake-shutdown.service`（04:02:00）が`After=`で全サービス（`finance-dwh`側の
+  `finance-dwh-transform.service`・`finance-dwh-mart-transfer.service`・`dbt-docs-gen.service`
+  含む）を列挙し待機してから実行する。通電直後の04:00:30に`systemd/tailscale-update`が
+  Tailscaleを更新する。
 - ネットワークは外部から遮断されたLANにTailscaleを導入。開発・CIデプロイともに
   Tailscale+SSH経由。
 
@@ -62,14 +71,48 @@ git-flowの修正版。`main`への直接コミットは廃止。
 GitHub上のdefault branchは`main`のまま（変更していない）。PRのbaseは都度明示的に
 `dev`を指定すること（省略すると`main`向けになる）。
 
-## 次にやること（未着手）
+ブランチ保護はrulesetで行う（`protect-dev`・`protect-release`・`protect-main`）。3ブランチとも
+削除・force push禁止、PR必須、必須チェックはCIの`check`ジョブ1つ。
 
-- `jpx-daily-pdf-dl`のバックフィル進捗レポート: Slack通知をGitHub Actions Artifact
-  経由からSlack Files API（Bot Token＋`files:write`）直接送付へ変更する。
-- ウェアハウス層（`finance-dwh`）: raw/cleansed層は着手済み、mart層・アプリは今後。
-- **前日終値の低遅延取得**（2026-10-24: J-Quants Lightプラン契約済み、実装はこれから）:
-  `jpx-daily-pdf-dl`のPDF日報は2営業日以上遅延し不適。無料代替手段（GOOGLEFINANCE・
-  Stooq・証券会社ログイン・東証上場会社情報サービスの株価情報・Alpha Vantage・
-  Financial Modeling Prep等）は規約・技術制約により全て見送り済み
-  （詳細は`[[prev-close-free-sources-exhausted]]`メモリ参照）。J-Quants Lightプラン
-  （月額1,650円）を契約し、全銘柄当日終値取得の実装に着手する段階。
+## Claude の作業ルール（Claude Code・Claude Duet 共通、2026-12-16追加）
+
+- **ブランチ・PR**: `dev`から`feature/*`（機能）・`fix/*`（不具合）・`docs/*`（文書）を切り、
+  PRのbaseは必ず`dev`。タイトルとコミットは`種別(範囲): 内容 (#Issue番号)`の形で日本語
+  （例: `fix(ir-disclosure-dl): …`、範囲はサービス名）。
+- **PR本文**: 「問題・目的」「変更」「確認したこと」「本番データで確かめること」を分けて書く。
+  確かめていないことを確かめたと書かない。
+- **ユーザーが行うこと**: PRのマージ（squash）、`dev`→`release`→`main`の昇格、Mac Miniへの
+  デプロイ（サービスごとのworkflow_dispatch）。Claudeはリリース PR の本文の下書きまで
+  行ってよい。
+- **ユーザーのOKが要る操作**: バックフィルの実行、seed（取得対象の一覧）の変更、レイクの
+  生データの削除・移動・書き換え、systemdのタイマー時刻の変更（通電枠に収まるかの判断が
+  要る）、ruleset・Secrets・リポジトリ設定の変更、新しい外部データソース・有料プランの追加。
+- **外部サイトへのアクセス**: 各サービスの利用規約（個人利用限定等）とレート制限を守る。
+  調査のための取得も同じ。新しい取得先を足したらREADMEの出典表記も更新する。
+- **本番データでの検証は読み取りのみ**。Mac Mini（tailnet内）に届くのはMac Miniや
+  tailnet上で動くセッションだけで、クラウドのセッション（Claude Duet等）は届かない。
+  届かないときは、PR本文の「本番データで確かめること」に手順と期待値を書いて渡す。
+- **秘密情報**: `.env`・鍵・トークンをコミットしない（PRごとにgitleaksが走る）。
+  PR・Issueにも書かない。
+- **このファイルの「次にやること」は、変更をマージするPRの中で更新する**（古いままだと
+  次のセッションが古い前提で動くため）。
+
+## 次にやること（2026-12-17 時点）
+
+- `ir-disclosure-dl`がREITの予想の修正（「運用状況…分配予想の修正」）と単独の
+  「配当予想の修正」を検知するようになった（2026-12-17）。リリース後、過去分を
+  `backfill_tanshin.py --kind forecast_revision`で取り直す（実行はユーザーの了承後）。
+  `finance-dwh`はまだ`forecast_revision`を読まない（修正後の予想を利回りに使うには
+  dwh側のパーサーが要る）。
+- `dev`にある12/13のテスト追加・CI集約・カバレッジ下限（#58〜#64）を`release`→`main`へ
+  リリースする（`main`のCIはまだサービスごとのワークフローのまま）。
+- マージ済みの作業ブランチ（5本、2026-09〜11）と、`services/jquants-validate`の
+  調査用スクリプト（`scratch_*.py`）を整理する。
+
+以前ここにあった項目の行き先:
+
+- `jpx-daily-pdf-dl`のバックフィル進捗レポートの送付方法 → 2026-09-06にS3公開へ変更済み
+  （`services/jpx-daily-pdf-dl/docs/file_download_design.md`）。
+- ウェアハウス層・マート層 → `finance-dwh`で稼働中（martはVPSへ転送しMCPで参照）。
+- 前日終値の低遅延取得 → `services/jquants-dl`として実装済み（2026-10-25、経緯は
+  同サービスの`CLAUDE.md`）。

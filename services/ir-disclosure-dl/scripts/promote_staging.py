@@ -7,6 +7,7 @@ raw/ に日付フォルダが出ると、DWHの夜間transformがバックログ
 昇格の単位は <日付>/<edinet_code>/ ディレクトリ（同一ファイルシステム上のrenameで、
 各社分は原子的）。raw側に同じ <edinet_code> ディレクトリが既にある場合は上書きせず
 スキップする（冪等。再実行しても安全）。昇格後、空になったステージングの日付フォルダは削除する。
+昇格した書類は manifest/（後段の取り込み済み判定用の書き込み記録、manifest.py）にも追記する。
 
 既定では、_progress.json の完了社数が seed の全社数に満たないと昇格しない
 （取得が途中の月を昇格すると、残りが二度と拾われない問題が起きるため）。
@@ -27,6 +28,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+import manifest
 from backfill_tanshin import DEFAULT_RAW_DIR, DEFAULT_STAGING_DIR, load_progress, load_tanshin_companies
 
 DEFAULT_SEED_CSV_PATH = "/app/seed/edinet_common_stock_issuers.csv"
@@ -58,6 +60,13 @@ def promote_month(staging_dir: Path, raw_dir: Path, month: str, dry_run: bool) -
                 continue
             dest.parent.mkdir(parents=True, exist_ok=True)
             company_dir.rename(dest)
+            # 後段の取り込み済み判定用の書き込み記録（manifest.py参照）。ここで失敗すると、
+            # 昇格済みの分が目録に載らない（次回の昇格では既存としてスキップされる）。
+            # その場合は `manifest.py verify` が「raw/ にあって目録に無い」として検出する。
+            manifest.append_entries(
+                manifest.manifest_dir_for(raw_dir),
+                manifest.entries_in_company_dir(dest, f"{year}-{mm}-{day_dir.name}"),
+            )
         if not dry_run and not any(day_dir.iterdir()):
             day_dir.rmdir()
     if not dry_run and month_dir.is_dir() and not any(month_dir.iterdir()):

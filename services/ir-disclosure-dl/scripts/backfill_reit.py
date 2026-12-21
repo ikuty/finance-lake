@@ -38,6 +38,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 import jpx_disclosure_client
+import manifest
 from http_client import RetryingHttpClient
 from run_daily import date_hierarchy_dir, has_content, save_atomic
 
@@ -164,6 +165,13 @@ def backfill_company(
                 "utf-8"
             )
             save_atomic(dest.with_suffix(".json"), metadata_json)
+            written = [dest.name, dest.with_suffix(".json").name]
+            if match.ixbrl_url:
+                written.append(match.ixbrl_url.rsplit("/", 1)[-1])
+            manifest.append_entries(
+                manifest.manifest_dir_for(data_dir),
+                [manifest.make_entry(event_date_iso, edinet_code, dest.stem, json.loads(metadata_json), written)],
+            )
 
             stats.kessan_downloaded += 1
         except Exception as e:
