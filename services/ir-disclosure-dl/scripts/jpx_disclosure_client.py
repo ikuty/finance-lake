@@ -129,15 +129,32 @@ def parse_kessan_disclosures(html: str) -> list[JpxDisclosure]:
     return disclosures
 
 
+# 予想の修正の表題に含まれる「何の予想か」を表す語（いずれか1つ＋"修正"で予想の修正とみなす）。
+#   - 業績予想: 事業会社の業績予想の修正。「業績予想(連結)の修正に関するお知らせ」のように
+#     "業績予想"と"の修正"の間に語が挟まる表記が実在する（実機確認、2026-09-27）ため、
+#     連続文字列ではなく語の有無で判定する。
+#   - 配当予想: 事業会社の配当予想だけの修正（「配当予想の修正に関するお知らせ」）。
+#     DWHの予想配当利回りが使う年間配当予想はこちらで変わる。
+#   - 運用状況・分配予想・分配金予想・分配金の予想: REIT（投資法人）の予想の修正。REITは
+#     「業績予想」という語を使わず、例えば いちごオフィスリート投資法人(8975) は
+#     「2025 年 4 月期の運用状況および分配予想の上方修正のお知らせ」（2024-08-08）、
+#     「…運用状況及び分配金の予想の修正に関するお知らせ」という表題で出す。2026-12-17まで
+#     "業績予想"を必須にしていたため、REITの予想の修正は1件も検知していなかった。
+FORECAST_REVISION_SUBJECT_WORDS = ("業績予想", "配当予想", "運用状況", "分配予想", "分配金予想", "分配金の予想")
+
+
+def is_forecast_revision_title(title: str) -> bool:
+    """予想の修正（業績・配当・REITの運用状況/分配金）の表題か。"""
+    return "修正" in title and any(word in title for word in FORECAST_REVISION_SUBJECT_WORDS)
+
+
 def title_matches_kind(title: str, disclosure_kind: str) -> bool:
-    """tdnet_client._match_disclosure_kind()と同じ判定基準（内容の一貫性のため）。
-    "業績予想の修正"は連続する部分文字列としては一致しないタイトル表記が実在する
-    （例:「業績予想(連結)の修正に関するお知らせ」、実機確認、2026-09-27）ため、
-    forecast_revisionのみ両方の語が含まれていればよい緩い判定にする。"""
+    """tdnet_client._match_disclosure_kind()と同じ判定基準（内容の一貫性のため、
+    forecast_revisionは同じis_forecast_revision_title()を使う）。"""
     if disclosure_kind == "kessan_tanshin":
         return "決算短信" in title
     if disclosure_kind == "forecast_revision":
-        return "業績予想" in title and "修正" in title
+        return is_forecast_revision_title(title)
     raise ValueError(f"未知のdisclosure_kind: {disclosure_kind}")
 
 
