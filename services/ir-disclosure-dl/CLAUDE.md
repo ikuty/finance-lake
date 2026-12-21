@@ -61,10 +61,22 @@ TDnet監視＋東証上場会社情報サービスからのPDF取得を担う`fi
   は「実際にバックフィル済みの最古日」という、edinet-dlの`EARLIEST_DATE`と同じ
   意味に変わっている（旧名`SERVICE_START_DATE`から改名）。
 
+- **書き込み記録（目録、manifest）（2026-12-21）**: `raw/`へ書類を書いた書き手
+  （`run_daily.py`・`backfill_reit.py`・`promote_staging.py`）が、書類ごとに1行（日付・edinet_code・
+  docid・書いたファイル名・メタデータJSONの中身そのまま）を`manifest/raw-YYYY-MM.jsonl`へ追記する
+  （`scripts/manifest.py`）。finance-dwhの取り込み済み判定（#114）がメタデータJSON約4.5万件を
+  毎回開き、HDDで1回約21分かかっていたため。レイク層の方針（解釈は後段）は変えず、目録は
+  「何をどこに書いたか」の記録に留める（決算短信かREITか等の判定はfinance-dwh側）。
+  `_built.json`（`manifest.py rebuild`の完了印）があるときだけfinance-dwhは目録を使い、無ければ
+  従来どおり全件走査する。手作業でのファイル操作や目録対応前のコードで書いた分によるずれは
+  `manifest.py verify`で検出し`rebuild`で直す（手順はREADME）。`backfill_tanshin.py`は
+  ステージングへ書くだけなので追記しない（`promote_staging.py`が昇格時に追記する）。
+
 ## Mac Mini上のパス（実行基盤）
 
 - コード・`.env`: `/home/ikuty/finance-lake/services/ir-disclosure-dl/`
 - データ（進捗DB・PDF本体）: `/home/ikuty/finance-lake/data/ir-disclosure-dl/`
+  （書き込み記録は同じ場所の`manifest/`）
   （コンテナには`/data`としてbind mount）
 - systemd unit: `/etc/systemd/system/ir-disclosure-dl.service`・`.timer`
   （`OnCalendar=*-*-* 04:01:42 Asia/Tokyo`。mufg-corporate-actions(04:01:40)より後、
