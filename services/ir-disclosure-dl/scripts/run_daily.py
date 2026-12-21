@@ -54,6 +54,7 @@ import boto3
 
 import db
 import jpx_disclosure_client
+import manifest
 import status_report
 import tdnet_client
 from http_client import RetryingHttpClient
@@ -297,6 +298,15 @@ def process_pdf_downloads(
                 metadata = build_pdf_metadata(event, sec_code, match)
                 metadata_json = json.dumps(metadata, ensure_ascii=False, indent=2).encode("utf-8")
                 save_atomic(dest.with_suffix(".json"), metadata_json)
+                # 後段の取り込み済み判定用の書き込み記録（manifest.py参照）。失敗したら例外として
+                # 扱い、このイベントを翌日の再試行に回す（取り直しで同じ行がもう一度追記されても、後の行が正）。
+                written = [dest.name, dest.with_suffix(".json").name]
+                if match.ixbrl_url:
+                    written.append(match.ixbrl_url.rsplit("/", 1)[-1])
+                manifest.append_entries(
+                    manifest.manifest_dir_for(data_dir),
+                    [manifest.make_entry(event["event_date"], event["edinet_code"], dest.stem, metadata, written)],
+                )
 
                 db.record_pdf_download(
                     conn, event["id"], match.disclosure_date, match.title, match.pdf_url,

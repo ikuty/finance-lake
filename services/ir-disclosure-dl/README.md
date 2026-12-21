@@ -30,6 +30,25 @@ set -a && source .env && set +a
 .venv/bin/python3 scripts/run_daily.py --skip-pdf
 ```
 
+## 書き込み記録（目録、manifest）
+
+`raw/`へ書類を書くたびに、`raw/`と同じ階層の`manifest/raw-YYYY-MM.jsonl`へ1書類1行を追記する
+（`scripts/manifest.py`。書き手は`run_daily.py`・`backfill_reit.py`・`promote_staging.py`）。後段
+（finance-dwh）の取り込み済み判定が、HDD上の小さなJSONを毎回全件開かずに済むようにするため。
+`manifest/_built.json`（全件走査での作り直しが済んだ印）があるときだけ、後段は目録を使う。
+
+Mac Mini上では、日次ジョブ（04:00〜06:00）と重ならない時間に、サービスと同じイメージで実行する:
+
+```bash
+# 初回・ずれを直すとき: raw/を全件走査して目録を作り直す（HDDで数十分かかる見込み）
+docker run --rm --entrypoint python3 \
+  -v /home/ikuty/finance-lake/data/ir-disclosure-dl:/data ir-disclosure-dl:latest manifest.py rebuild
+
+# 目録とraw/の照合（読み取りのみ。ずれがあれば終了コード1）
+docker run --rm --entrypoint python3 \
+  -v /home/ikuty/finance-lake/data/ir-disclosure-dl:/data ir-disclosure-dl:latest manifest.py verify
+```
+
 ## テスト・型チェック
 
 ```bash
