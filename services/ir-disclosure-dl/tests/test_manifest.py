@@ -259,12 +259,12 @@ def test_promote_appends_promoted_documents(tmp_path: Path) -> None:
     st, raw = tmp_path / "st", tmp_path / "raw"
     put_doc(st, "2026-05-10", "E1", "docA")
     put_doc(st, "2026-05-10", "E2", "docB")
-    put_doc(raw, "2026-05-10", "E2", "docOld")  # 既にrawにある会社はスキップ(目録にも追記しない)
+    put_doc(raw, "2026-05-10", "E2", "docOld")  # 既にrawにある会社には、無い書類だけを足す（docOldは追記しない）
 
     promote_staging.promote_month(st, raw, "2026-05", dry_run=False)
 
     recorded = manifest.read_manifest(mdir())
-    assert list(recorded) == [("2026-05-10", "E1", "docA")]
+    assert sorted(recorded) == [("2026-05-10", "E1", "docA"), ("2026-05-10", "E2", "docB")]
 
 
 def test_promote_dry_run_appends_nothing(tmp_path: Path) -> None:
