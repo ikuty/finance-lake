@@ -5,8 +5,14 @@ raw/ に日付フォルダが出ると、DWHの夜間transformがバックログ
 取得が全社分そろった月を、取り込む直前にまとめて昇格する（finance-dwh Issue #94）。
 
 昇格の単位は <日付>/<edinet_code>/ ディレクトリ（同一ファイルシステム上のrenameで、
-各社分は原子的）。raw側に同じ <edinet_code> ディレクトリが既にある場合は上書きせず
-スキップする（冪等。再実行しても安全）。昇格後、空になったステージングの日付フォルダは削除する。
+各社分は原子的）。raw側に同じ <edinet_code> ディレクトリが既にある場合は、ディレクトリごとは動かさず、
+raw側に無い書類（docid）だけを1件ずつ移す。同じ書類のファイルが1つでもraw側にあれば、その書類は
+上書きせずスキップする（冪等。再実行しても安全）。2026-12-22までは既存ディレクトリを丸ごと
+スキップしていたため、同じ日に決算短信と予想の修正を出した会社の修正が昇格されなかった。
+上書きしないのは、raw 側の書類を正とし、再実行しても結果が変わらないようにするため。既存の日付に
+書類を足してよいのは、finance-dwh が日付ごとに「レイクの書類（目録）のdocidがlandingにそろって
+いるか」で取り込み済みを判定し（finance-dwh #113・#209）、足した書類を目録に追記すればその日だけ
+取り込み直すため。目録への追記を省くと finance-dwh はこの追加に気づかない。昇格後、空になったステージングの日付フォルダは削除する。
 昇格した書類は manifest/（後段の取り込み済み判定用の書き込み記録、manifest.py）にも追記する。
 
 既定では、_progress.json の完了社数が seed の全社数に満たないと昇格しない
@@ -40,6 +46,29 @@ class PromoteStats:
     promoted: int = 0
     skipped_existing: int = 0
     dates: int = 0
+    merged_docs: int = 0
+
+
+def _merge_into_existing(company_dir: Path, dest: Path, date: str, raw_dir: Path, dry_run: bool) -> int:
+    """raw側に既にある <日付>/<edinet_code>/ へ、まだ無い書類だけを移す。移した書類の数を返す。
+
+    書類の単位はメタデータJSONを持つもの（manifest.entries_in_company_dirと同じ。JSONが無い書類は
+    書きかけとして動かさない）。JSONは完了印なので最後に移す。
+    """
+    moved: list[manifest.Entry] = []
+    for entry in manifest.entries_in_company_dir(company_dir, date):
+        files = [str(f) for f in entry["files"]]
+        if any((dest / f).exists() for f in files):
+            continue
+        if not dry_run:
+            for f in sorted(files, key=lambda n: n.endswith(".json")):
+                (company_dir / f).rename(dest / f)
+        moved.append(entry)
+    if moved and not dry_run:
+        manifest.append_entries(manifest.manifest_dir_for(raw_dir), moved)
+        if not any(company_dir.iterdir()):
+            company_dir.rmdir()
+    return len(moved)
 
 
 def promote_month(staging_dir: Path, raw_dir: Path, month: str, dry_run: bool) -> PromoteStats:
@@ -53,7 +82,11 @@ def promote_month(staging_dir: Path, raw_dir: Path, month: str, dry_run: bool) -
         for company_dir in sorted(p for p in day_dir.iterdir() if p.is_dir()):
             dest = raw_dir / year / mm / day_dir.name / company_dir.name
             if dest.exists():
-                stats.skipped_existing += 1
+                merged = _merge_into_existing(company_dir, dest, f"{year}-{mm}-{day_dir.name}", raw_dir, dry_run)
+                if merged:
+                    stats.merged_docs += merged
+                else:
+                    stats.skipped_existing += 1
                 continue
             stats.promoted += 1
             if dry_run:
@@ -99,7 +132,10 @@ def main() -> None:
     for month in sorted(args.month):
         s = promote_month(staging_dir, raw_dir, month, args.dry_run)
         label = "[dry-run] " if args.dry_run else ""
-        print(f"{label}{month}: 日付{s.dates}日 昇格{s.promoted}社分 既存スキップ{s.skipped_existing}")
+        print(
+            f"{label}{month}: 日付{s.dates}日 昇格{s.promoted}社分 既存の会社へ追加{s.merged_docs}件 "
+            f"既存スキップ{s.skipped_existing}"
+        )
 
 
 if __name__ == "__main__":
