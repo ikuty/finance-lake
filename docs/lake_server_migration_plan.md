@@ -206,7 +206,7 @@ landing以降（Parquet・dbt・mart）は変えない。
 | 段階 | やること | 終わりの確認 | ユーザーのOK |
 |---|---|---|---|
 | 0 | 決めること（10章）を確定。データ用ディスクの用意、ファン問題の解消（無人で起動できること） | 再起動してBIOS画面で止まらない | 購入・設定 |
-| 1 | ikutylakeの土台をAnsibleのplaybookで作る（11章）: Docker、RustFS、PostgreSQL、DuckLakeの初期化、バケットと鍵、nftables、バックアップ。playbookはfinance-toolsへのPRで見てから、ユーザーが実行する | テスト用バケットでPUT→GET→sha256一致、ikutybackupへの同期、playbookを2回続けて流して2回目に変更が出ない | PRのマージ・実機の変更 |
+| 1 | ikutylakeの土台をAnsibleのplaybookで作る（11章）: Docker、RustFS、PostgreSQL、DuckLakeの初期化、バケットと鍵、nftables、バックアップ。playbookはfinance-infraへのPRで見てから、ユーザーが実行する | テスト用バケットでPUT→GET→sha256一致、ikutybackupへの同期、playbookを2回続けて流して2回目に変更が出ない | PRのマージ・実機の変更 |
 | 2 | finance-lakeのコード: S3へ書く層（今のファイル書き込みも残す）、書き込み記録、lake-catalog、EDINETのzipそのまま保存。テストは模擬のS3で | CI | PRのマージ |
 | 3 | 過去分の移行（9.1） | 件数・バイト数・sha256が全件一致、作り直しに失敗した一覧 | データの移動 |
 | 4 | 並行運転（決めること D5）: ikutylakeでも日次取り込みを動かし、Mac Miniの結果と比べる | 同じ日の書類の集合が一致、PDFはsha256一致、CSVはzipのメンバーとgzの中身が一致 | タイマーの追加 |
@@ -261,8 +261,8 @@ D2とD3が決まれば、段階0・1に入れる。
 
 ## 11. 構成管理（Ansible）
 
-lakeサーバーのOSより上の構成は、finance-toolsに置くAnsibleのplaybookで作る（2026-12-28、
-ユーザーの意向でIaCを入れる）。lakeサーバーはこれから空の状態から作るので、手で作るのに比べて
+lakeサーバーのOSより上の構成は、機材の構成用のリポジトリfinance-infra（2026-12-28作成、private）に置くAnsibleのplaybookで作る
+（2026-12-28、ユーザーの意向でIaCを入れる）。lakeサーバーはこれから空の状態から作るので、手で作るのに比べて
 増える手間は小さく、次のような形で役に立つ。
 
 - 入れる内容をPRで見てから実機へ流せる（実行はユーザー）。
@@ -272,7 +272,8 @@ lakeサーバーのOSより上の構成は、finance-toolsに置くAnsibleのpla
 
 | 項目 | 方針 |
 |---|---|
-| 置き場所 | finance-toolsの`infra/ansible/`（`tools/<ツール名>/`の決まりはPythonのツール向けなので、別の場所にする）。CIは`ansible-ci.yml`で`ansible-lint`と`--syntax-check`を流す |
+| 置き場所 | finance-infra（機材全体の構成。lake・バックアップ・ラズパイ、いずれMac Miniも）。CIで`ansible-lint`と`--syntax-check`を流す。秘密情報を入れない決まりはfinance-infraのCLAUDE.mdに置く |
+| finance-toolsとの分担 | powerctl等のツールのコードはfinance-toolsに残す。それをラズパイ等へ入れる手順（利用者・設定ファイル・systemd）はfinance-infraのplaybookが持つ |
 | 実行する場所 | ユーザーのMacかラズパイから、tailnet経由のSSHで`ansible-playbook`を流す。最初は`--check --diff`で差分を見てから本番 |
 | 対象のホスト | `ikutylake`（今回）。バックアップの取り込み側の設定（rclone・pg_dumpの受け取り）だけ`ikutybackup`にも流す |
 | 手作業のまま | BIOS、OSのインストール、固定IP、Tailscaleへの参加、tailnetの許可（ACL）、データ用ディスクの初回の書式化、HDD→SSDのコピー |
@@ -292,7 +293,7 @@ lakeサーバーのOSより上の構成は、finance-toolsに置くAnsibleのpla
 | `lake_services` | 各サービスの`.env`（秘密は上記のファイルから）、systemdのunitとタイマー（時刻は変数。変えるときはユーザーのOKが要る）、進捗SQLiteとログの置き場、lake-catalog |
 | `backup_pull` | ikutybackup側のrcloneの設定と定時実行 |
 
-playbookの作成は段階1の最初のPR（finance-tools、mainへ）として出す。
+playbookの作成は段階1の最初のPR（finance-infra）として出す。
 
 ## 12. 関連
 
