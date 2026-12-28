@@ -206,7 +206,7 @@ landing以降（Parquet・dbt・mart）は変えない。
 | 段階 | やること | 終わりの確認 | ユーザーのOK |
 |---|---|---|---|
 | 0 | 決めること（10章）を確定。データ用ディスクの用意、ファン問題の解消（無人で起動できること） | 再起動してBIOS画面で止まらない | 購入・設定 |
-| 1 | ikutylakeの土台: Docker、RustFS、PostgreSQL、DuckLakeの初期化、バケットと鍵、nftables、バックアップ | テスト用バケットでPUT→GET→sha256一致、ikutybackupへの同期 | 実機の変更 |
+| 1 | ikutylakeの土台をAnsibleのplaybookで作る（11章）: Docker、RustFS、PostgreSQL、DuckLakeの初期化、バケットと鍵、nftables、バックアップ。playbookはfinance-toolsへのPRで見てから、ユーザーが実行する | テスト用バケットでPUT→GET→sha256一致、ikutybackupへの同期、playbookを2回続けて流して2回目に変更が出ない | PRのマージ・実機の変更 |
 | 2 | finance-lakeのコード: S3へ書く層（今のファイル書き込みも残す）、書き込み記録、lake-catalog、EDINETのzipそのまま保存。テストは模擬のS3で | CI | PRのマージ |
 | 3 | 過去分の移行（9.1） | 件数・バイト数・sha256が全件一致、作り直しに失敗した一覧 | データの移動 |
 | 4 | 並行運転（決めること D5）: ikutylakeでも日次取り込みを動かし、Mac Miniの結果と比べる | 同じ日の書類の集合が一致、PDFはsha256一致、CSVはzipのメンバーとgzの中身が一致 | タイマーの追加 |
@@ -249,7 +249,7 @@ landing以降（Parquet・dbt・mart）は変えない。
 | # | 決めること | 選択肢 | 推奨と理由 |
 |---|---|---|---|
 | D1 | 「DuckFS」はDuckLakeのことか | DuckLake / 別のもの | DuckLakeと解釈して書いた。違えば教えてほしい |
-| D2 | データ用ディスク | A: SATA SSDを買う（500GB以上） / B: 今の500GB HDDを使う | **A**。今のHDDは通電30,410時間、ヘッドの退避回数が661,750回で定格（600,000回）を超えている。レイクは約102GB、EDINETは年約18GB増える見込み（`edinet-dl/docs/storage_capacity_estimate.md`）で、500GBあれば数年もつ。HDDは並行運転までの試し用にだけ使う |
+| D2 | データ用ディスク | A: SATA SSDを買う（500GB以上） / B: 今の500GB HDDを使う | **A**。今のHDDは通電30,410時間、ヘッドの退避回数が661,750回で定格（600,000回）を超えている。レイクは約102GB、EDINETは年約18GB増える見込み（`edinet-dl/docs/storage_capacity_estimate.md`）で、500GBあれば数年もつ。HDDは並行運転までの試し用にだけ使う。HDDで始めて、SSDが届いたら中身をコピーして切り替える進め方でよい（作り直しは要らない。コピーはRustFSとPostgreSQLを止めてから行い、マウントはplaybookの変数のUUIDを替える） |
 | D3 | lakeサーバーの稼働時間 | A: 常時稼働 / B: Mac Miniと同じく朝だけ通電（powerctlで管理） | **A**。取り込みを02:30に前倒しでき、dwhが待つ仕組み（3.1）がほぼ働かずに済む。バックアップ・定期照合・Claudeからの読み取り（Mac Miniを解錠せずに済む）をいつでもできる。今はファンの件で無人起動ができず、Bは起動のたびに止まる。電気代は待機15W程度なら年4,000〜5,000円ほど（推定、未測定） |
 | D4 | 目録の書き方 | A: 各サービスが実行記録を置き、目録ジョブがまとめてDuckLakeへ / B: 各サービスがDuckLakeへ直接書く | **A**。サービスの依存が`boto3`だけで済み、書き込みの競合と小さいParquetの増えすぎを避けられる。目録を記録から作り直せる |
 | D5 | 並行運転 | A: 1週間、両方で取り込む / B: 並行運転せず、過去分の照合だけで切り替える | **A**。新しい書き込み経路を本物のデータで確かめられる。外部サイトへの日次のアクセスがその間2倍になるが、件数は1日分で小さく、リクエスト間隔は今のまま守る |
@@ -259,7 +259,42 @@ landing以降（Parquet・dbt・mart）は変えない。
 
 D2とD3が決まれば、段階0・1に入れる。
 
-## 11. 関連
+## 11. 構成管理（Ansible）
+
+lakeサーバーのOSより上の構成は、finance-toolsに置くAnsibleのplaybookで作る（2026-12-28、
+ユーザーの意向でIaCを入れる）。lakeサーバーはこれから空の状態から作るので、手で作るのに比べて
+増える手間は小さく、次のような形で役に立つ。
+
+- 入れる内容をPRで見てから実機へ流せる（実行はユーザー）。
+- NVMeやOSが壊れたとき、同じ構成へ戻せる。
+- systemdのunitをテンプレートから作るので、`<user>`の置き換え忘れ（2026-09-06の事故）が起きない。
+- 後でバックアップサーバー・ラズパイ・Mac Miniも同じ仕組みに足せる。
+
+| 項目 | 方針 |
+|---|---|
+| 置き場所 | finance-toolsの`infra/ansible/`（`tools/<ツール名>/`の決まりはPythonのツール向けなので、別の場所にする）。CIは`ansible-ci.yml`で`ansible-lint`と`--syntax-check`を流す |
+| 実行する場所 | ユーザーのMacかラズパイから、tailnet経由のSSHで`ansible-playbook`を流す。最初は`--check --diff`で差分を見てから本番 |
+| 対象のホスト | `ikutylake`（今回）。バックアップの取り込み側の設定（rclone・pg_dumpの受け取り）だけ`ikutybackup`にも流す |
+| 手作業のまま | BIOS、OSのインストール、固定IP、Tailscaleへの参加、tailnetの許可（ACL）、データ用ディスクの初回の書式化、HDD→SSDのコピー |
+| 秘密情報 | リポジトリに入れない（暗号化したものも入れない）。RustFSの鍵・PostgreSQLのパスワード・各サービスの`.env`の秘密は、実行する側のリポジトリ外のファイル（例: `~/.config/finance-infra/lake.yml`、権限600）から読む。playbookにはその項目名と例だけを置く |
+| 取り込みサービスのイメージ | 今どおりGitHub Actionsのdeployワークフローで入れる（Ansibleはイメージを扱わない） |
+
+ロール（役割ごとのまとまり）の分け方:
+
+| ロール | 中身 |
+|---|---|
+| `base` | 時刻帯、利用者とグループ、入れるパッケージ、nftables（LANとtailnetだけ受ける）、`smartd`（ディスクの健康の見張り） |
+| `data_disk` | データ用ディスクのマウント（UUIDで指定、`nofail`）。中身には触らない |
+| `docker` | Docker本体と、ログの上限 |
+| `rustfs` | docker composeの定義、データ置き場、バケットと鍵、権限（サービスごとに自分のバケットだけ書ける、dwhと調査用は読み取りだけ） |
+| `postgresql` | カタログ用のDB、書き手と読み手のロール、`pg_dump`の定時実行 |
+| `ducklake_catalog` | DuckLakeの初期化と表の作成（何度流しても同じ結果になるSQL） |
+| `lake_services` | 各サービスの`.env`（秘密は上記のファイルから）、systemdのunitとタイマー（時刻は変数。変えるときはユーザーのOKが要る）、進捗SQLiteとログの置き場、lake-catalog |
+| `backup_pull` | ikutybackup側のrcloneの設定と定時実行 |
+
+playbookの作成は段階1の最初のPR（finance-tools、mainへ）として出す。
+
+## 12. 関連
 
 - 2026-12-23の検討（チャンネルの記録）: RustFS＋DuckLake、EDINETは今後zipのまま、過去分は照合つきで作り直す
 - `services/edinet-dl/docs/file_download_design.md`（今の保存方式と、zip展開にした2026-08-28の判断）
