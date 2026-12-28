@@ -60,7 +60,7 @@ ikutylake ───────────────────────�
                          DuckLake: カタログ=PostgreSQL（NVMe）、データ=RustFSのParquet
 ───────────────────────────────────────────────────────────────────
 Mac Mini（dwh）: 目録をDuckLakeで読み取り専用に引く → 原本をS3 APIで取る → landing以降は今と同じ
-ikutybackup   : RustFSの中身をファイルとして毎日同期＋PostgreSQLのダンプ
+ikutybackup   : 週1回（土曜23:00〜）RustFSの中身・目録・dwhのlandingを取りに行き、resticで世代を残す
 ```
 
 設計の考え方:
@@ -80,7 +80,7 @@ ikutybackup   : RustFSの中身をファイルとして毎日同期＋PostgreSQL
 | 実行方式 | 今と同じ（systemdタイマー＋`docker run --rm`、GHCRのイメージ）。Prefect等は入れない |
 | 置き場所 | ikutylakeの`/home/ikuty/finance-lake`（コード・`.env`）、進捗SQLiteとログは`/var/lib/finance-lake/<サービス>/`（NVMe） |
 | 常駐するもの | RustFSとPostgreSQL（docker compose、`restart: unless-stopped`）。取り込みサービスは今どおり常駐しない |
-| 時刻 | 決めること D3 次第（常時稼働なら02:30開始を推奨、通電枠なら今と同じ04:01台） |
+| 時刻 | lakeサーバーは朝だけ通電（2026-12-28決定）。使う側（Mac Miniのdwh）より先に起動し、後に停止する。起動・停止の時刻は未決（10.2のQ1） |
 | 順番 | jpx → edinet → mufg（月曜）→ ir-disclosure → jquants → **lake-catalog（目録ジョブ）**。lake-catalogは`After=`で全サービスを待つ |
 | デプロイ | 今のdeployワークフロー（GitHubホストのrunner＋Tailscale＋SSH）の宛先をikutylakeに変える。Secretsとtailnetの許可の変更はユーザーが行う |
 | シャットダウン | `systemd/finance-lake-shutdown.service`はMac Mini用のまま、`After=`からレイクのサービスを外す（dwhだけを待つ）。移した後はfinance-dwh側へ移すのが自然 |
@@ -92,7 +92,8 @@ ikutybackup   : RustFSの中身をファイルとして毎日同期＋PostgreSQL
 - lake-catalogが最後に`lake.runs`へ「その日の実行が終わった」行を書く。
 - dwhの`daily_transform`は最初に`wait_for_lake`で、その日の行があるかを30秒おきに確かめる。
   期限（例: 05:00）を過ぎたら、揃っている分だけで進め、レポートとSlackに「レイク未完了」と出す。
-- lakeサーバーが常時稼働で02:30に取り込むなら、Mac Miniが起きた04:00時点で通常は揃っており、待ちは0秒。
+- lakeサーバーをMac Miniより先に起動して取り込みを始めておけば、Mac Miniが起きた04:00時点で揃っていることが多く、待ちは短い。
+- lakeサーバーの停止は、Mac Miniの停止を確かめてから行う（dwhが読み終える前に止めない）。
 
 ## 4. 保存形式の見直し
 
@@ -173,15 +174,24 @@ zipのまま保存しても、CSVのzipの中身は1〜2ファイル（実測）
 
 ## 7. バックアップと照合
 
+2026-12-28決定: バックアップサーバーが取りに行く（各サーバーからは送らない）。道具はrclone＋restic。
+dwhのlandingも対象に含める。家の外への複製は今はしない。
+
 | 何を | どうする | 頻度 |
 |---|---|---|
-| RustFSの中身 | ikutybackupから`rclone sync --checksum`でS3 APIを読み、`/srv/backup/lake/<バケット>/<キー>`へ普通のファイルとして写す | 毎日（取り込みの後） |
-| 目録 | PostgreSQLの`pg_dump`をikutybackupへ。`lake-runs`はRustFSの中身として一緒に写る | 毎日 |
-| 定期照合 | lake-catalogが毎日一部（例: 全体の1/30）を読み、sha256を目録と照合して`scrub_results`へ。30日で一巡 | 毎日 |
-| 進捗SQLite・`.env` | ikutybackupへ（`.env`は鍵を含むので権限を絞る） | 毎日 |
+| RustFSの中身 | ikutybackupが読み取り専用の鍵でS3 APIを読み、`rclone sync --checksum`で`/srv/backup/mirror/lake/<バケット>/<キー>`へ普通のファイルとして写す。続けてresticでその写しの世代を取る | 週1回（土曜23:00〜） |
+| 目録 | ikutybackupがPostgreSQLの読み取り専用ロールで`pg_dump`を取り、resticの対象に入れる。`lake-runs`はRustFSの中身として一緒に写る | 週1回 |
+| dwhのlanding | ikutybackupがMac Miniの読み取り専用の利用者で`rsync`し、resticの対象に入れる。cleansed以降はdbtで作り直せるので対象外 | 週1回 |
+| 進捗SQLite・`.env` | 同上（`.env`は鍵を含むので、バックアップ側でも権限を絞る） | 週1回 |
+| 定期照合 | lake-catalogが毎日一部（例: 全体の1/30）を読み、sha256を目録と照合して`scrub_results`へ。30日で一巡 | 毎日（lakeの通電中） |
 
-バックアップ側が普通のファイルなので、RustFSが使えなくなっても中身はそのまま読める（戻し方にも使う）。
-USB外付けHDDへのrestic（`docs/backup_runbook.md`）は、この仕組みが動き出したら役目を終える。
+- 週1回の時間帯は土曜23:00〜24:00で、その間はbackup・lake・Mac Miniを全部起動する（2026-12-28決定）。
+  世代の数、1時間で終わらないときの扱い、初回の全量の取り方は10.2で聞き直している。
+- バックアップが週1回なので、lakeのディスクが壊れたときは最大で約1週間分が失われる。その分の多くは
+  各サービスの遡り窓や取得元から取り直せる（EDINETはいつでも、JPXの詳細日次は直近13か月、TDnetは
+  直近約1か月）。取り直せない時期が出る種類のデータがあるかは、段階2で確かめる。
+- バックアップ側の写しが普通のファイルなので、RustFSが使えなくなっても中身はそのまま読める。
+- USB外付けHDDへのrestic（`docs/backup_runbook.md`）は、この仕組みが動き出したら役目を終える。
 
 ## 8. finance-dwh側の変更点
 
@@ -244,20 +254,55 @@ landing以降（Parquet・dbt・mart）は変えない。
    取り直される。窓を超えた場合は、ikutylakeに入った分を`fs`のパスへ書き戻すスクリプトで埋める
    （キーが今のパスと同じなので機械的に写せる。EDINETのzipはgzへ展開し直す）。
 
-## 10. 決めること（推奨つき）
+## 10. 決めること
 
-| # | 決めること | 選択肢 | 推奨と理由 |
-|---|---|---|---|
-| D1 | 「DuckFS」はDuckLakeのことか | DuckLake / 別のもの | DuckLakeと解釈して書いた。違えば教えてほしい |
-| D2 | データ用ディスク | A: SATA SSDを買う（500GB以上） / B: 今の500GB HDDを使う | **A**。今のHDDは通電30,410時間、ヘッドの退避回数が661,750回で定格（600,000回）を超えている。レイクは約102GB、EDINETは年約18GB増える見込み（`edinet-dl/docs/storage_capacity_estimate.md`）で、500GBあれば数年もつ。HDDは並行運転までの試し用にだけ使う。HDDで始めて、SSDが届いたら中身をコピーして切り替える進め方でよい（作り直しは要らない。コピーはRustFSとPostgreSQLを止めてから行い、マウントはplaybookの変数のUUIDを替える） |
-| D3 | lakeサーバーの稼働時間 | A: 常時稼働 / B: Mac Miniと同じく朝だけ通電（powerctlで管理） | **A**。取り込みを02:30に前倒しでき、dwhが待つ仕組み（3.1）がほぼ働かずに済む。バックアップ・定期照合・Claudeからの読み取り（Mac Miniを解錠せずに済む）をいつでもできる。今はファンの件で無人起動ができず、Bは起動のたびに止まる。電気代は待機15W程度なら年4,000〜5,000円ほど（推定、未測定） |
-| D4 | 目録の書き方 | A: 各サービスが実行記録を置き、目録ジョブがまとめてDuckLakeへ / B: 各サービスがDuckLakeへ直接書く | **A**。サービスの依存が`boto3`だけで済み、書き込みの競合と小さいParquetの増えすぎを避けられる。目録を記録から作り直せる |
-| D5 | 並行運転 | A: 1週間、両方で取り込む / B: 並行運転せず、過去分の照合だけで切り替える | **A**。新しい書き込み経路を本物のデータで確かめられる。外部サイトへの日次のアクセスがその間2倍になるが、件数は1日分で小さく、リクエスト間隔は今のまま守る |
-| D6 | ir-disclosureのメタデータJSON | A: 目録の行へ移し、ファイルは作らない / B: 今どおりファイルも置く | **A**（移行期間は両方）。約4.5万の小さいファイルが無くなり、dwhは既に目録から読んでいる |
-| D7 | JSON・HTMLの圧縮（zstd） | A: しない / B: する | **A**。量が小さく、SSD上ではファイル数の不利もほぼ無い。原本そのままを優先 |
-| D8 | 切り替え後、Mac Mini上のレイクを残す期間 | 2週間 / 4週間 / 消さない | **4週間**。戻し方（9.2）の前提になる。消す前にバックアップとの一致を確かめる |
+### 10.1 決まったこと（2026-12-28、ユーザーの回答）
 
-D2とD3が決まれば、段階0・1に入れる。
+| # | 項目 | 決定 |
+|---|---|---|
+| D1 | 目録の技術 | DuckLake（「DuckFS」ではない） |
+| D2 | データ用ディスク | 当面は今のHDDで始める。年明けにSSDを発注し、届いたらデータをコピーして交換する（作り直しはしない） |
+| D3 | lakeサーバーの稼働時間 | 朝だけ通電。使う側より先に起動し、後に停止する |
+| D5 | 並行運転 | 年明けの営業日から1週間 |
+| D7 | JSON・HTMLの圧縮 | しない |
+| D8 | 切り替え後にMac Mini上のレイクを残す期間 | 4週間 |
+| B1 | バックアップの対象 | レイクの原本と目録に加え、dwhのlandingも含める |
+| B2 | 向き | バックアップサーバーが取りに行く |
+| B3 | 道具 | rclone＋restic |
+| B4 | 頻度・時間帯 | 週1回、土曜23:00〜24:00。backup・lake・Mac Miniを全部起動する |
+| B5 | 家の外への複製 | 今はしない |
+| N1 | データの通り道 | 大きなデータ（S3、PostgreSQL、バックアップ）はLAN。管理用のSSH・CI・ClaudeからのアクセスはTailscale経由 |
+| N2 | tailnetの許可 | 役割ごとのタグで書く |
+| N3 | SSH | 今のOpenSSH＋鍵 |
+| P1 | Mac Mini（dwh）の通電枠 | 今の04:00〜06:00のまま |
+| P2 | powerctlで管理するホスト | 全部（Mac Mini・lake・backup） |
+| P3 | 停電対策 | 今はなし |
+| M1 | ホストの見張り | 日次の点検スクリプト（ディスクの健康、RAID、空き容量、失敗したジョブ、バックアップの最終成功日時）の結果を、メンテナンス用のチャンネルに投稿する |
+| M2 | 報告が来ないときの気づき方 | 朝のブリーフで伝える |
+| O1 | Ansibleを流す端末 | ラズパイ。鍵を置かずに済む方法は後で相談する（未決のまま残す） |
+| O2 | 秘密情報の保管 | 権限600のファイル |
+| O3 | OSの更新 | セキュリティ更新は自動、再起動は手動 |
+| O4 | ikutydwhに移した後のMac Mini | 今は決めない |
+
+この決定に伴い、lakeサーバーは無人で起動できることが前提になる。ファン未装着でBIOS画面に止まる件は、
+並行運転（段階4）より前に解消が要る。
+
+メンテナンス用のチャンネルは、点検スクリプトを動かし始める段階1の終わりに作る（作るのはClaude Duetの側）。
+
+### 10.2 聞き直していること
+
+| # | 項目 | 内容 |
+|---|---|---|
+| D4 | 目録の書き方 | 説明し直して選び直してもらう |
+| D6 | ir-disclosureのメタデータJSON | 同上 |
+| Q1 | lakeサーバーの起動・停止の時刻 | 取り込みにかかる時間（ir-disclosureは最大90分の時間予算がある）を見て決める |
+| Q2 | 毎日の電源の入り切りを誰がするか | Tapoのスケジュール（時刻で電源を切る）か、ラズパイのタイマーからpowerctl（シャットダウンしてから切る、使用中なら切らない）か |
+| Q3 | 週1回のバックアップが1時間で終わらないとき | 24:00で止めて翌週に続ける / 終わるまで延長する |
+| Q4 | 世代の数 | 週1回になったので、日次7世代は無くなる |
+| Q5 | 初回の全量 | 1時間には収まらないので、別の時間に1回だけ長く流すか |
+| Q6 | バックアップサーバーの容量 | 写し＋resticの世代＋凍結コピーで、RAID1（442G）の大半を使う見込み |
+| Q7 | 点検結果をチャンネルへ届ける経路 | LAN内のスクリプトからClaude Duetのチャンネルへ直接書き込む仕組みは無い前提で、経路を決める |
+| O1 | Ansibleを流す端末で鍵を置かない方法 | 後で相談 |
 
 ## 11. 構成管理（Ansible）
 
@@ -274,8 +319,8 @@ lakeサーバーのOSより上の構成は、機材の構成用のリポジト�
 |---|---|
 | 置き場所 | finance-infra（機材全体の構成。lake・バックアップ・ラズパイ、いずれMac Miniも）。CIで`ansible-lint`と`--syntax-check`を流す。秘密情報を入れない決まりはfinance-infraのCLAUDE.mdに置く |
 | finance-toolsとの分担 | powerctl等のツールのコードはfinance-toolsに残す。それをラズパイ等へ入れる手順（利用者・設定ファイル・systemd）はfinance-infraのplaybookが持つ |
-| 実行する場所 | ユーザーのMacかラズパイから、tailnet経由のSSHで`ansible-playbook`を流す。最初は`--check --diff`で差分を見てから本番 |
-| 対象のホスト | `ikutylake`（今回）。バックアップの取り込み側の設定（rclone・pg_dumpの受け取り）だけ`ikutybackup`にも流す |
+| 実行する場所 | ラズパイ（2026-12-28決定）から`ansible-playbook`を流す。`claude`ではない別の利用者で動かし、秘密情報のファイル（権限600）は`claude`から読めないようにする。鍵を置かずに済む方法は後で相談（10.2のO1）。最初は`--check --diff`で差分を見てから本番 |
+| 対象のホスト | `ikutylake`と`ikutybackup`（今回）。tailnetのタグはtag:lake・tag:backup等の役割ごと。ラズパイ・Mac Mini（将来はikutydwh）は後で足す |
 | 手作業のまま | BIOS、OSのインストール、固定IP、Tailscaleへの参加、tailnetの許可（ACL）、データ用ディスクの初回の書式化、HDD→SSDのコピー |
 | 秘密情報 | リポジトリに入れない（暗号化したものも入れない）。RustFSの鍵・PostgreSQLのパスワード・各サービスの`.env`の秘密は、実行する側のリポジトリ外のファイル（例: `~/.config/finance-infra/lake.yml`、権限600）から読む。playbookにはその項目名と例だけを置く |
 | 取り込みサービスのイメージ | 今どおりGitHub Actionsのdeployワークフローで入れる（Ansibleはイメージを扱わない） |
@@ -291,7 +336,7 @@ lakeサーバーのOSより上の構成は、機材の構成用のリポジト�
 | `postgresql` | カタログ用のDB、書き手と読み手のロール、`pg_dump`の定時実行 |
 | `ducklake_catalog` | DuckLakeの初期化と表の作成（何度流しても同じ結果になるSQL） |
 | `lake_services` | 各サービスの`.env`（秘密は上記のファイルから）、systemdのunitとタイマー（時刻は変数。変えるときはユーザーのOKが要る）、進捗SQLiteとログの置き場、lake-catalog |
-| `backup_pull` | ikutybackup側のrcloneの設定と定時実行 |
+| `backup_pull` | ikutybackup側のrclone・restic・pg_dumpの設定と週1回の定時実行 |
 
 playbookの作成は段階1の最初のPR（finance-infra）として出す。
 
