@@ -113,8 +113,10 @@ GitHub上のdefault branchは`main`のまま（変更していない）。PRのb
   1行へ絞って回避済み）。取得済みの`pdf_url`を実行をまたいで除外し、題名が完全一致する開示を
   先に割り当てる修正が要る。
 - データレイク専用サーバー（ikutylake）への移行（2026-12-28計画、案）: 取り込みサービスと生データを
-  RustFS＋DuckLakeの目録へ移し、EDINETのzipはそのまま保存する。計画と決めることは
-  `docs/lake_server_migration_plan.md`。決めること（D1〜D8）の答えを待って段階0から進める。
+  RustFS＋DuckLakeの目録へ移し、EDINETのzipはそのまま保存する。計画は
+  `docs/lake_server_migration_plan.md`（決めることは2026-12-28に決定済み）。機材全体（電源・
+  バックアップ・ネットワーク・点検・Ansible）はfinance-infraの`docs/system_design.md`。次は段階0
+  （ファン・SSD、ユーザー）と段階1（finance-infraのplaybookのPR）。
 - マージ済みの作業ブランチ（5本、2026-09〜11）と、`services/jquants-validate`の
   調査用スクリプト（`scratch_*.py`）を整理する。
 
