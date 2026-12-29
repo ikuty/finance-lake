@@ -25,7 +25,7 @@ if lake.record_error:   # 記録を送れなかった（spoolに残り、次の�
 | `LAKE_S3_ENDPOINT` | 例: `http://127.0.0.1:9000` |
 | `LAKE_S3_REGION` | 既定`us-east-1` |
 | `LAKE_SPOOL_DIR` | 実行記録の書きかけの置き場所。既定は今の`raw/`の隣の`spool/`（コンテナでは`/data/spool`） |
-| `AWS_ACCESS_KEY_ID`・`AWS_SECRET_ACCESS_KEY` | サービスの書き込み鍵。自分のバケットと`lake-runs`に、読み書きと一覧（無いキーのHEADが404になるように） |
+| `LAKE_S3_ACCESS_KEY_ID`・`LAKE_S3_SECRET_ACCESS_KEY` | サービスの書き込み鍵。自分のバケットと`lake-runs`に、読み書きと一覧（無いキーのHEADが404になるように）。`AWS_*`は本物のAWS用なので使わない |
 
 ## 決まり
 

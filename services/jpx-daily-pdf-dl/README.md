@@ -28,7 +28,8 @@
 
 ```
 cp .env.example .env
-docker build -t jpx-daily-pdf-dl:latest -f docker/Dockerfile .
+# ビルドはリポジトリのルートで行う（common/lakestoreを取り込むため）
+cd ../.. && docker build -t jpx-daily-pdf-dl:latest -f services/jpx-daily-pdf-dl/docker/Dockerfile .
 ```
 
 ## 日次更新（systemdタイマー）
