@@ -285,7 +285,9 @@ def scrub(
     if divisor <= 0:
         return
     rows = conn.execute(
-        "SELECT bucket, key, sha256 FROM objects WHERE md5_number(bucket || '/' || key) % ? = ? ORDER BY 1, 2",
+        # md5_numberはUHUGEINT。整数の引数のままだとDOUBLEで割られ、偶数の組しか出ない。
+        "SELECT bucket, key, sha256 FROM objects "
+        "WHERE md5_number(bucket || '/' || key) % CAST(? AS UHUGEINT) = CAST(? AS UHUGEINT) ORDER BY 1, 2",
         [divisor, now.date().toordinal() % divisor],
     ).fetchall()
     for bucket, key, expected in rows:
