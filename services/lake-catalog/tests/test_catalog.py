@@ -227,8 +227,9 @@ def test_scrub_visits_every_object_exactly_once_per_cycle(
     write_run(lake, tmp_path, [(f"d{i}.zip", b"x", {"doc_id": f"D{i}"}) for i in range(60)])
     catalog.ingest(conn, lake, NOW, catalog.Result())
     counts = []
-    for day in range(5):
+    # 組の数は偶数にする（割り算がDOUBLEになると、偶数のときだけ使われない組ができる）。
+    for day in range(6):
         result = catalog.Result()
-        catalog.scrub(conn, lake, NOW + datetime.timedelta(days=day), 5, result)
+        catalog.scrub(conn, lake, NOW + datetime.timedelta(days=day), 6, result)
         counts.append(result.scrubbed)
     assert sum(counts) == 60 and all(counts)
