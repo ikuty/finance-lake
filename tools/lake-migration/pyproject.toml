@@ -1,0 +1,20 @@
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["migrate.py", "verify.py", "tests"]
+mypy_path = "../../common/lakestore:../../services/lake-catalog/scripts"
+
+[[tool.mypy.overrides]]
+module = ["boto3", "botocore.*", "moto"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = [".", "../../common/lakestore", "../../services/lake-catalog/scripts"]
+
+[tool.coverage.run]
+source = ["."]
+omit = ["tests/*"]
+
+[tool.coverage.report]
+fail_under = 90

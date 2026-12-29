@@ -3,9 +3,11 @@
 
 設計は docs/lake_server_migration_plan.md の6章・7章。1日1回、取り込みサービスの後に動かす。
 
-1. `lake-runs`のうち未取り込みの実行記録を、1回のトランザクションで表へ入れる。
+1. `lake-runs`のうち未取り込みの実行記録を表へ入れる（約2万件ごとのトランザクション）。
 2. 目録の一部（既定1/30）を読み直してsha256を照合し、不一致を`scrub_results`へ入れる。
 3. 最後に自分の実行の行を`lake.runs`へ入れる（dwhはこの行を待つ）。
+
+引数`export`は、目録の内容を標準出力へ書き出すだけ（取り込みも照合もしない）。
 
 DuckLakeには主キーや一意制約が無いので、重複しないことはこのコードで保つ。書き手はこのジョブだけ。
 
@@ -26,11 +28,12 @@ import logging
 import os
 import secrets
 import sys
+import tempfile
 import urllib.parse
 import urllib.request
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import IO, Any, Protocol
 
 import duckdb
 
@@ -42,6 +45,7 @@ CATALOG = "lc"
 DEFAULT_DATA_PATH = "s3://lake-catalog/"
 DEFAULT_SCRUB_DIVISOR = 30
 CHUNK = 1024 * 1024
+BATCH_OBJECTS = 20_000
 
 logger = logging.getLogger(SERVICE)
 
@@ -144,9 +148,26 @@ def parse_record(data: bytes) -> tuple[dict[str, Any], list[dict[str, Any]]]:
 
 
 def _insert(conn: duckdb.DuckDBPyConnection, table: str, rows: Sequence[Sequence[Any]]) -> None:
-    if rows:
-        marks = ", ".join("?" for _ in rows[0])
-        conn.executemany(f"INSERT INTO {table} VALUES ({marks})", [list(r) for r in rows])
+    """まとめて入れる。1行ずつの挿入は件数が多いと遅く、メモリも使うので、一時ファイルを読ませる。"""
+    if not rows:
+        return
+    columns = [(str(r[0]), str(r[1])) for r in conn.execute(f"DESCRIBE {table}").fetchall()]
+    types = ", ".join(f"{_quote(name)}: {_quote(kind)}" for name, kind in columns)
+    with tempfile.NamedTemporaryFile("w", suffix=".jsonl", encoding="utf-8") as f:
+        for row in rows:
+            record = dict(zip((name for name, _ in columns), row, strict=True))
+            f.write(json.dumps(record, ensure_ascii=False, default=_json_value) + "\n")
+        f.flush()
+        conn.execute(
+            f"INSERT INTO {table} SELECT * FROM read_json({_quote(f.name)}, "
+            f"format = 'newline_delimited', columns = {{{types}}})"
+        )
+
+
+def _json_value(value: object) -> str:
+    if isinstance(value, datetime.date):
+        return value.isoformat()
+    raise TypeError(f"not serializable: {type(value).__name__}")
 
 
 def _read(lake: Lake, bucket: str, key: str) -> bytes:
@@ -156,41 +177,65 @@ def _read(lake: Lake, bucket: str, key: str) -> bytes:
     return b"".join(chunks)
 
 
-def ingest(conn: duckdb.DuckDBPyConnection, lake: Lake, now: datetime.datetime, result: Result) -> None:
-    """未取り込みの実行記録を入れる。同じ(bucket, key)は、後の実行の内容で置き換える。"""
+def ingest(
+    conn: duckdb.DuckDBPyConnection, lake: Lake, now: datetime.datetime, result: Result,
+    batch_objects: int = BATCH_OBJECTS,
+) -> None:
+    """未取り込みの実行記録を入れる。同じ(bucket, key)は、後の実行の内容で置き換える。
+
+    過去分の移行のように件数が多いときに全部をメモリに持たないよう、約`batch_objects`件ごとに
+    別のトランザクションで確定する。記録は丸ごと確定するので、途中で落ちても次の実行が続きから入れる。
+    """
     done = {row[0] for row in conn.execute("SELECT record_key FROM runs WHERE record_key IS NOT NULL").fetchall()}
     # キーの末尾はrun_id（開始時刻が先頭）なので、実行の順に並ぶ。
     pending = sorted((k for k in lake.run_record_keys() if k not in done), key=lambda k: k.rsplit("/", 1)[-1])
-
-    runs: list[list[Any]] = []
-    documents: dict[tuple[str, str], dict[str, Any]] = {}
-    objects: dict[tuple[str, str], dict[str, Any]] = {}
+    batch = Batch()
     for record_key in pending:
         try:
             run, rows = parse_record(_read(lake, RUNS_BUCKET, record_key))
-            run_row = [
-                run["run_id"], run["service"], run["started_at"], run["finished_at"], run["status"],
-                run["target_dates"], run["object_count"], record_key, now,
-            ]
-            parsed = [(
-                (row["bucket"], row["key"]),
-                {name: row[name] for name in (
-                    "source", "doc_id", "file_date", "entity_code", "writer_meta", "kind", "size_bytes",
-                    "sha256", "fetched_at", "run_id", "origin", "legacy_path", "members",
-                )},
-            ) for row in rows]
+            batch.add(record_key, run, rows, now)
         except (ValueError, KeyError, TypeError, FileNotFoundError) as e:
             logger.error(f"実行記録を読めない: {record_key} ({e})")
             result.bad_records.append(record_key)
             continue
-        runs.append(run_row)
+        if len(batch.objects) >= batch_objects:
+            _commit(conn, batch, result)
+            batch = Batch()
+    _commit(conn, batch, result)
+
+
+@dataclass
+class Batch:
+    runs: list[list[Any]] = field(default_factory=list)
+    documents: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict)
+    objects: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict)
+
+    def add(self, record_key: str, run: dict[str, Any], rows: list[dict[str, Any]], now: datetime.datetime) -> None:
+        run_row = [
+            run["run_id"], run["service"], run["started_at"], run["finished_at"], run["status"],
+            run["target_dates"], run["object_count"], record_key, now,
+        ]
+        # 形が違う記録は、どの行も入れない。
+        parsed = [(
+            (row["bucket"], row["key"]),
+            {name: row[name] for name in (
+                "source", "doc_id", "file_date", "entity_code", "writer_meta", "kind", "size_bytes",
+                "sha256", "fetched_at", "run_id", "origin", "legacy_path", "members",
+            )},
+        ) for row in rows]
+        self.runs.append(run_row)
         for object_key, row in parsed:
-            objects[object_key] = row
-            doc = documents.setdefault((row["source"], row["doc_id"]), dict(row))
+            self.objects[object_key] = row
+            doc = self.documents.setdefault((row["source"], row["doc_id"]), dict(row))
             if row["writer_meta"] is not None:
                 doc["writer_meta"] = row["writer_meta"]
-    result.records, result.objects = len(runs), len(objects)
 
+
+def _commit(conn: duckdb.DuckDBPyConnection, batch: Batch, result: Result) -> None:
+    if not batch.runs:
+        return
+    runs, documents, objects = batch.runs, batch.documents, batch.objects
+    conn.execute("BEGIN")
     _insert(conn, "runs", runs)
     conn.execute("CREATE OR REPLACE TEMP TABLE new_keys (bucket VARCHAR, key VARCHAR)")
     _insert(conn, "new_keys", list(objects))
@@ -217,15 +262,20 @@ def ingest(conn: duckdb.DuckDBPyConnection, lake: Lake, now: datetime.datetime, 
         (bucket, key, m["member_path"], m["size_bytes"], m["sha256"])
         for (bucket, key), o in objects.items() for m in o["members"] or []
     ])
-    # 同じ書類・種類に複数のオブジェクトがあるとき（一覧APIの応答）、最後に取ったものが最新。
+    # 一覧APIの応答は同じ日に何度も取るので、最後に取ったものが最新。ほかは全部が最新
+    # （EDINETの1書類にはCSVとXBRLのzipがある）。
     conn.execute("""
         CREATE OR REPLACE TEMP TABLE latest AS
         SELECT bucket, key, row_number() OVER (
-                   PARTITION BY source, doc_id, kind ORDER BY fetched_at DESC, key DESC) = 1 AS is_latest
+                   PARTITION BY source, doc_id, kind, CASE WHEN doc_id LIKE 'response/%' THEN '' ELSE key END
+                   ORDER BY fetched_at DESC, key DESC) = 1 AS is_latest
         FROM objects WHERE (source, doc_id) IN (SELECT source, doc_id FROM new_docs)
     """)
     conn.execute("UPDATE objects SET is_latest = l.is_latest FROM latest l "
                  "WHERE objects.bucket = l.bucket AND objects.key = l.key AND objects.is_latest <> l.is_latest")
+    conn.execute("COMMIT")
+    result.records += len(runs)
+    result.objects += len(objects)
 
 
 def scrub(
@@ -252,12 +302,24 @@ def scrub(
             _insert(conn, "scrub_results", [(now, bucket, key, expected, actual)])
 
 
+def export(conn: duckdb.DuckDBPyConnection, out: IO[str]) -> None:
+    """全オブジェクトとzipのメンバーを1行1JSONで書き出す（移行の全件照合で使う）。"""
+    for kind, query in (
+        ("object", "SELECT bucket, key, size_bytes, sha256, origin, legacy_path FROM objects"),
+        ("member", "SELECT bucket, key, member_path, size_bytes, sha256 FROM object_members"),
+    ):
+        cursor = conn.execute(query)
+        names = [column[0] for column in cursor.description or []]
+        while rows := cursor.fetchmany(10_000):
+            for row in rows:
+                out.write(json.dumps({"type": kind, **dict(zip(names, row, strict=True))}, ensure_ascii=False) + "\n")
+    out.write(json.dumps({"type": "end"}) + "\n")  # 途中で切れたファイルを見分ける
+
+
 def run(conn: duckdb.DuckDBPyConnection, lake: Lake, divisor: int, now: datetime.datetime) -> Result:
     result = Result()
     run_id = f"{now:%Y%m%dT%H%M%S}-{secrets.token_hex(4)}"
-    conn.execute("BEGIN")
     ingest(conn, lake, now, result)
-    conn.execute("COMMIT")
     conn.execute("BEGIN")
     scrub(conn, lake, now, divisor, result)
     # dwhが待つ「今日の取り込みが終わった」行。最後に入れる。
@@ -293,9 +355,14 @@ def send_slack_notification(webhook_url: str, message: str) -> None:
         logger.error(f"Slack通知の送信に失敗しました: {e}")
 
 
-def main() -> None:
+def main(args: Sequence[str] = ()) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     env = os.environ
+    if list(args) == ["export"]:  # 読むだけ。結果は標準出力へ（ログは標準エラー）。
+        export(connect(env), sys.stdout)
+        return
+    if args:
+        sys.exit(f"unknown arguments: {list(args)}")
     webhook = env.get("SLACK_WEBHOOK_URL")
     try:
         conn = connect(env)
@@ -317,4 +384,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1:])

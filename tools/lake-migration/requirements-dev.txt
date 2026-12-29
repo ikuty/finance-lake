@@ -1,0 +1,6 @@
+pytest~=9.1
+mypy~=2.3
+pytest-cov~=7.1
+moto[s3]~=5.1
+# テストでは、移した記録を実際のlake-catalogで取り込む。
+-r ../../services/lake-catalog/requirements.txt
