@@ -13,6 +13,7 @@ from playwright.sync_api import Error as PlaywrightError
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import fetch_corporate_actions as fca  # noqa: E402
+from lakestore import FsStore, Lake  # noqa: E402
 
 TEST_LOGGER = logging.getLogger("test-mufg-corporate-actions")
 
@@ -41,17 +42,15 @@ class FakePage:
         return self._html
 
 
-# --- パス構築 ------------------------------------------------------------------
+# --- キー ----------------------------------------------------------------------
 
 
-def test_date_hierarchy_dir_splits_into_yyyy_mm_dd(tmp_path: Path) -> None:
-    assert fca.date_hierarchy_dir(tmp_path, "2026-09-14") == tmp_path / "2026" / "09" / "14"
+def test_page_key_is_date_hierarchy_and_format_name() -> None:
+    assert fca.page_key("2026-09-14", "bunkatu") == "2026/09/14/bunkatu.html"
 
 
-def test_page_path_uses_format_name_as_filename(tmp_path: Path) -> None:
-    assert fca.page_path(tmp_path, "2026-09-14", "bunkatu") == (
-        tmp_path / "2026" / "09" / "14" / "bunkatu.html"
-    )
+def fs_lake(root: Path) -> Lake:
+    return Lake(FsStore(root, "mufg-corporate-actions"))
 
 
 # --- init_db / already_done / store_progress ----------------------------------
@@ -82,12 +81,12 @@ def test_fetch_one_downloads_and_records_done(tmp_path: Path) -> None:
     html = "<html><body>dummy</body></html>"
     page = FakePage(html)
 
-    ok, n_bytes = fca.fetch_one(conn, tmp_path, "2026-09-14", "bunkatu", TEST_LOGGER, force=False, page=page)  # type: ignore[arg-type]
+    ok, n_bytes = fca.fetch_one(conn, fs_lake(tmp_path), "2026-09-14", "bunkatu", TEST_LOGGER, force=False, page=page)  # type: ignore[arg-type]
 
     assert ok is True
     assert n_bytes == len(html.encode("utf-8"))
     assert fca.already_done(conn, "2026-09-14", "bunkatu")
-    saved = fca.page_path(tmp_path, "2026-09-14", "bunkatu")
+    saved = tmp_path / fca.page_key("2026-09-14", "bunkatu")
     assert saved.read_text(encoding="utf-8") == html
     assert not saved.with_suffix(".html.tmp").exists()
 
@@ -97,7 +96,7 @@ def test_fetch_one_skips_when_already_done(tmp_path: Path) -> None:
     fca.store_progress(conn, "2026-09-14", "bunkatu", "done", "https://kabu.com/x", None)
     page = FakePage()
 
-    ok, n_bytes = fca.fetch_one(conn, tmp_path, "2026-09-14", "bunkatu", TEST_LOGGER, force=False, page=page)  # type: ignore[arg-type]
+    ok, n_bytes = fca.fetch_one(conn, fs_lake(tmp_path), "2026-09-14", "bunkatu", TEST_LOGGER, force=False, page=page)  # type: ignore[arg-type]
 
     assert page.goto_calls == 0
     assert ok is True
@@ -110,11 +109,11 @@ def test_fetch_one_force_revisits_done(tmp_path: Path) -> None:
     html = "<html>new content</html>"
     page = FakePage(html)
 
-    ok, n_bytes = fca.fetch_one(conn, tmp_path, "2026-09-14", "bunkatu", TEST_LOGGER, force=True, page=page)  # type: ignore[arg-type]
+    ok, n_bytes = fca.fetch_one(conn, fs_lake(tmp_path), "2026-09-14", "bunkatu", TEST_LOGGER, force=True, page=page)  # type: ignore[arg-type]
 
     assert page.goto_calls == 1
     assert ok is True
-    saved = fca.page_path(tmp_path, "2026-09-14", "bunkatu")
+    saved = tmp_path / fca.page_key("2026-09-14", "bunkatu")
     assert saved.read_text(encoding="utf-8") == html
 
 
@@ -123,7 +122,7 @@ def test_fetch_one_marks_error_on_failure(tmp_path: Path) -> None:
     page = FakePage(*[PlaywrightError("boom")] * 6)  # 初回+リトライ5回、すべて失敗
 
     with patch("fetch_corporate_actions.time.sleep"):
-        ok, n_bytes = fca.fetch_one(conn, tmp_path, "2026-09-14", "bunkatu", TEST_LOGGER, force=False, page=page)  # type: ignore[arg-type]
+        ok, n_bytes = fca.fetch_one(conn, fs_lake(tmp_path), "2026-09-14", "bunkatu", TEST_LOGGER, force=False, page=page)  # type: ignore[arg-type]
 
     assert ok is False
     assert n_bytes == 0

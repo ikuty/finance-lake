@@ -10,6 +10,8 @@ on:
     branches: [main]
     paths:
       - services/jquants-dl/**
+      - common/lakestore/lakestore/**
+      - common/lakestore/requirements.txt
       - .github/workflows/jquants-dl-build-push.yml
 
 jobs:
@@ -29,7 +31,7 @@ jobs:
 
       - uses: docker/build-push-action@v6
         with:
-          context: services/jquants-dl
+          context: .
           file: services/jquants-dl/docker/Dockerfile
           push: true
           tags: ghcr.io/${{ github.repository_owner }}/jquants-dl:latest

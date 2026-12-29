@@ -50,6 +50,7 @@ import urllib.request
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
+from lakestore import Lake, open_lake
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page, sync_playwright
 
@@ -157,28 +158,16 @@ def _render_html(page: Page, url: str, max_retries: int = 5) -> str:
             time.sleep(min(60, 2**attempt))
 
 
-def save_atomic(path: Path, data: bytes) -> None:
-    """一時ファイル→renameでアトミックに保存する。中断時に壊れたファイルが残らないようにする。"""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.parent / (path.name + ".tmp")
-    tmp_path.write_bytes(data)
-    os.replace(tmp_path, path)
-
-
-def date_hierarchy_dir(base_dir: Path, date_str: str) -> Path:
-    """日付文字列(YYYY-MM-DD)をyyyy/mm/ddの3階層ディレクトリに分解する
+def page_key(date_str: str, fmt: str) -> str:
+    """今の`raw/`以下の相対パス（S3ではそのままキー）。yyyy/mm/ddの3階層
     （edinet-dl/jpx-daily-pdf-dlと同じ理由）。"""
     year, month, day = date_str.split("-")
-    return base_dir / year / month / day
-
-
-def page_path(data_dir: Path, date_str: str, fmt: str) -> Path:
-    return date_hierarchy_dir(data_dir, date_str) / f"{fmt}.html"
+    return f"{year}/{month}/{day}/{fmt}.html"
 
 
 def fetch_one(
     conn: sqlite3.Connection,
-    data_dir: Path,
+    lake: Lake,
     date_str: str,
     fmt: str,
     logger: logging.Logger,
@@ -191,11 +180,19 @@ def fetch_one(
 
     rel_path = PAGES[fmt]
     url = f"https://{BASE_HOST}{rel_path}"
-    dest = page_path(data_dir, date_str, fmt)
     try:
         html = _render_html(page, url)
         body = html.encode("utf-8")
-        save_atomic(dest, body)
+        # doneでない日だけここに来る。途中で失敗した分や--forceは、今どおり上書きする。
+        lake.put(
+            page_key(date_str, fmt),
+            body,
+            source="mufg-corporate-actions",
+            doc_id=f"{date_str}/{fmt}",
+            file_date=date_str,
+            kind="html",
+            overwrite=True,
+        )
         store_progress(conn, date_str, fmt, "done", url, None)
         logger.info(f"{date_str} ({fmt}): 取得成功 ({len(body)}バイト)")
         return True, len(body)
@@ -254,24 +251,29 @@ def main() -> None:
     date_str = today_jst().isoformat()
     results: dict[str, bool] = {}
     downloaded_bytes = 0
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch()
-        try:
-            page = browser.new_page(user_agent=USER_AGENT)
-            for fmt in PAGES:
-                ok, n_bytes = fetch_one(conn, data_dir, date_str, fmt, logger, args.force, page)
-                results[fmt] = ok
-                downloaded_bytes += n_bytes
-        finally:
-            browser.close()
+    with open_lake("mufg-corporate-actions", "mufg-corporate-actions", data_dir) as lake:
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch()
+            try:
+                page = browser.new_page(user_agent=USER_AGENT)
+                for fmt in PAGES:
+                    ok, n_bytes = fetch_one(conn, lake, date_str, fmt, logger, args.force, page)
+                    results[fmt] = ok
+                    downloaded_bytes += n_bytes
+            finally:
+                browser.close()
+        if not all(results.values()):
+            lake.fail()
 
     summary = build_slack_message(date_str, results, downloaded_bytes)
+    if lake.record_error:
+        summary += f"\n⚠️ 実行記録の送信に失敗（次の実行で送る）: {lake.record_error}"
     logger.info(summary.replace("\n", " / "))
 
     if slack_webhook_url:
         send_slack_notification(slack_webhook_url, summary, logger)
 
-    if not all(results.values()):
+    if lake.record_error or not all(results.values()):
         sys.exit(1)
 
 

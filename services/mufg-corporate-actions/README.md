@@ -24,7 +24,8 @@
 
 ```
 cp .env.example .env
-docker build -t mufg-corporate-actions:latest -f docker/Dockerfile .
+# ビルドはリポジトリのルートで行う（common/lakestoreを取り込むため）
+cd ../.. && docker build -t mufg-corporate-actions:latest -f services/mufg-corporate-actions/docker/Dockerfile .
 ```
 
 ## 週次更新（systemdタイマー）
