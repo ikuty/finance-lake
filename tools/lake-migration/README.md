@@ -33,3 +33,21 @@ python3 tools/lake-migration/migrate.py --source <凍結コピー> --work ~/lake
 - zipは同じ入力から同じバイト列になるので、やり直しても衝突しない。`repack_failed.txt`はgzのまま置いた書類と理由。
 - `failed.txt`の`conflict`は、同じキーに違う中身がもうある（並行して取り込んだ分など）。上書きしない。
 - 送ったものは実行記録（`lake-runs/migrate/`）に`origin=migrated`で残り、`lake-catalog`が目録へ入れる。
+
+## 全件の照合（`verify.py`）
+
+移行元の1ファイルごとに、サイズとsha256が目録と同じかを確かめる。作り直したEDINETは、gzを展開した内容と
+zipのメンバーを比べる。標準ライブラリだけで動く。
+
+```bash
+# ikutylake: lake-catalogで取り込んだ後、目録を書き出す
+sudo docker run --rm --network host --env-file /etc/finance-lake/lake-catalog.env lake-catalog:latest export \
+  | gzip > catalog-export.jsonl.gz
+# 移行元のあるホスト: 上のファイルを写してから
+PYTHONPATH=common/lakestore python3 tools/lake-migration/verify.py \
+  --source <凍結コピー> --export catalog-export.jsonl.gz --work ~/lake-migration-verify
+```
+
+`missing`と`mismatch`が0件になれば合格。`superseded`は、同じキーを日次の取り込みが書き換えたもので、
+一覧（`superseded.txt`）の中身を見て判断する。
+

@@ -7,6 +7,8 @@
 2. 目録の一部（既定1/30）を読み直してsha256を照合し、不一致を`scrub_results`へ入れる。
 3. 最後に自分の実行の行を`lake.runs`へ入れる（dwhはこの行を待つ）。
 
+引数`export`は、目録の内容を標準出力へ書き出すだけ（取り込みも照合もしない）。
+
 DuckLakeには主キーや一意制約が無いので、重複しないことはこのコードで保つ。書き手はこのジョブだけ。
 
 環境変数:
@@ -31,7 +33,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import IO, Any, Protocol
 
 import duckdb
 
@@ -300,6 +302,20 @@ def scrub(
             _insert(conn, "scrub_results", [(now, bucket, key, expected, actual)])
 
 
+def export(conn: duckdb.DuckDBPyConnection, out: IO[str]) -> None:
+    """全オブジェクトとzipのメンバーを1行1JSONで書き出す（移行の全件照合で使う）。"""
+    for kind, query in (
+        ("object", "SELECT bucket, key, size_bytes, sha256, origin, legacy_path FROM objects"),
+        ("member", "SELECT bucket, key, member_path, size_bytes, sha256 FROM object_members"),
+    ):
+        cursor = conn.execute(query)
+        names = [column[0] for column in cursor.description or []]
+        while rows := cursor.fetchmany(10_000):
+            for row in rows:
+                out.write(json.dumps({"type": kind, **dict(zip(names, row, strict=True))}, ensure_ascii=False) + "\n")
+    out.write(json.dumps({"type": "end"}) + "\n")  # 途中で切れたファイルを見分ける
+
+
 def run(conn: duckdb.DuckDBPyConnection, lake: Lake, divisor: int, now: datetime.datetime) -> Result:
     result = Result()
     run_id = f"{now:%Y%m%dT%H%M%S}-{secrets.token_hex(4)}"
@@ -339,9 +355,14 @@ def send_slack_notification(webhook_url: str, message: str) -> None:
         logger.error(f"Slack通知の送信に失敗しました: {e}")
 
 
-def main() -> None:
+def main(args: Sequence[str] = ()) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     env = os.environ
+    if list(args) == ["export"]:  # 読むだけ。結果は標準出力へ（ログは標準エラー）。
+        export(connect(env), sys.stdout)
+        return
+    if args:
+        sys.exit(f"unknown arguments: {list(args)}")
     webhook = env.get("SLACK_WEBHOOK_URL")
     try:
         conn = connect(env)
@@ -363,4 +384,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1:])
