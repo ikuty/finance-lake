@@ -19,6 +19,7 @@ from moto import mock_aws
 
 import catalog
 import migrate
+import verify
 from lakestore.runlog import JST
 
 BUCKETS = ("edinet", "jpx-daily-pdf", "ir-disclosure", "jquants", "mufg-corporate-actions", "jquants-validate", "lake-runs")
@@ -200,3 +201,59 @@ def test_zip_verification_detects_differences() -> None:
         migrate.verify_zip(out.getvalue(), [])
     with pytest.raises(migrate.Mismatch, match="content"):
         migrate.verify_zip(out.getvalue(), [{"member_path": "a", "size_bytes": 1, "sha256": "0"}])
+
+
+def export_catalog(conn: duckdb.DuckDBPyConnection, tmp_path: Path) -> Path:
+    path = tmp_path / "export.jsonl.gz"
+    with gzip.open(path, "wt", encoding="utf-8") as f:
+        catalog.export(conn, f)
+    return path
+
+
+def test_verify_matches_every_source_file(
+    source: Path, tmp_path: Path, aws: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_gz(source, GZ)
+    (source / f"{CSV_DIR}/broken.csv.gz").write_bytes(b"not gzip")
+    other = "edinet-dl/raw/2026/01/05/E01234/csv/S100WXYZ/a.csv.gz"
+    write_gz(source, {other: b"fine"})
+    assert migrate.main(["--source", str(source), "--work", str(tmp_path / "w")]) == 0
+    conn = ingest(aws, tmp_path)
+    export = export_catalog(conn, tmp_path)
+    args = ["--source", str(source), "--export", str(export), "--work", str(tmp_path / "v")]
+    assert verify.main(args) == 0
+    out = capsys.readouterr().out
+    assert f"ok\t{len(FILES) + len(GZ) + 2}\n" in out
+    assert "unknown\t1\n" in out
+
+    # 移行元が後で変わった、目録から抜けた、取り込みで置き換わった。
+    (source / "jquants-dl/raw/2026/01/05/daily_quotes.json").write_bytes(b"changed")
+    write_gz(source, {other: b"changed"})
+    write_gz(source, {f"{CSV_DIR}/added.csv.gz": b"new"})
+    conn.execute("DELETE FROM objects WHERE key LIKE '%monthly%'")
+    conn.execute("UPDATE objects SET origin = 'fetched', sha256 = 'x', legacy_path = NULL WHERE bucket = 'mufg-corporate-actions'")
+    export_catalog(conn, tmp_path)
+    assert verify.main(args) == 1
+    assert (tmp_path / "v/missing.txt").read_text().split() == [
+        f"{CSV_DIR}/added.csv.gz", "jpx-daily-pdf-dl/raw/monthly-ohlc/2026/01/stq_monthly.pdf",
+    ]
+    assert (tmp_path / "v/mismatch.txt").read_text().split() == [other, "jquants-dl/raw/2026/01/05/daily_quotes.json"]
+    assert (tmp_path / "v/superseded.txt").read_text().split() == ["mufg-corporate-actions/raw/2026/01/05/bunkatu.html"]
+
+
+def test_verify_rejects_a_truncated_export(tmp_path: Path) -> None:
+    path = tmp_path / "export.jsonl"
+    path.write_text("", encoding="utf-8")
+    with pytest.raises(ValueError, match="truncated"):
+        verify.Catalog(path, tmp_path)
+
+
+def test_export_command_writes_to_stdout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("CATALOG_ATTACH", f"ducklake:{tmp_path}/c.ducklake")
+    monkeypatch.setenv("CATALOG_DATA_PATH", f"{tmp_path}/lc")
+    catalog.main(["export"])
+    assert capsys.readouterr().out == '{"type": "end"}\n'
+    with pytest.raises(SystemExit):
+        catalog.main(["nope"])
