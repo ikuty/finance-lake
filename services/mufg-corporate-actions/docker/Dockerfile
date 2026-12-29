@@ -8,8 +8,11 @@
 FROM mcr.microsoft.com/playwright/python:v1.63.0-noble
 
 WORKDIR /app
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
-COPY scripts/fetch_corporate_actions.py .
+# ビルドはリポジトリのルートを起点にする（common/lakestoreを取り込む）。
+COPY services/mufg-corporate-actions/requirements.txt .
+COPY common/lakestore/requirements.txt lakestore-requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt -r lakestore-requirements.txt
+COPY common/lakestore/lakestore ./lakestore
+COPY services/mufg-corporate-actions/scripts/fetch_corporate_actions.py .
 
 ENTRYPOINT ["python3", "fetch_corporate_actions.py"]

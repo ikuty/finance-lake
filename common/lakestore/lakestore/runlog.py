@@ -11,6 +11,7 @@ from __future__ import annotations
 import datetime
 import fcntl
 import json
+import logging
 import os
 import secrets
 from collections.abc import Iterable, Mapping, Sequence
@@ -78,7 +79,11 @@ class RunLog:
 
     def __enter__(self) -> RunLog:
         self.spool_dir.mkdir(parents=True, exist_ok=True)
-        self.flush_leftovers()
+        try:
+            self.flush_leftovers()
+        except Exception:
+            # 前の分が送れなくても、今回の取得は止めない（spoolに残る）。
+            logging.getLogger(__name__).exception("leftover run records not uploaded")
         self._file = open(self._path, "x", encoding="utf-8")
         # 実行中の印。flush_leftoversはロックを取れないファイルに触らない。
         fcntl.flock(self._file.fileno(), fcntl.LOCK_EX)

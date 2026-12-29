@@ -1,19 +1,21 @@
 # lakestore
 
 レイクの原本の読み書きと、実行記録（目録の元）。全取り込みサービスで使う
-（[移行計画](../../docs/lake_server_migration_plan.md)の5章・6章）。まだどのサービスも使っていない。
+（[移行計画](../../docs/lake_server_migration_plan.md)の5章・6章）。`jquants-dl`と`mufg-corporate-actions`が使っている。
 
 ## 使い方
 
 ```python
-store = open_store("jquants", data_dir)          # data_dirは今のraw/
-with RunLog("jquants-dl", spool_dir, open_store("lake-runs", runs_dir)) as run:
-    stored = store.put("2026/12/28/daily_quotes.json", body)
-    run.add(stored, source="jquants", doc_id="2026-12-28/daily_quotes",
-            file_date="2026-12-28", kind="json")
+with open_lake("jquants-dl", "jquants", data_dir) as lake:   # data_dirは今のraw/
+    if not lake.exists(key):
+        lake.put(key, body, source="jquants", doc_id=doc_id, file_date=date, kind="json")
+if lake.record_error:   # 記録を送れなかった（spoolに残り、次の実行で送る）
+    ...
 ```
 
-実行記録は`LAKE_BACKEND=s3`のときだけ使う（`fs`では今どおりファイルを書くだけ）。
+実行記録は`LAKE_BACKEND=s3`のときだけ作る（`fs`では今どおりファイルを書くだけ）。
+
+サービスのDockerイメージは、リポジトリのルートを起点にビルドして`lakestore/`を取り込む。
 
 ## 環境変数
 
@@ -22,6 +24,7 @@ with RunLog("jquants-dl", spool_dir, open_store("lake-runs", runs_dir)) as run:
 | `LAKE_BACKEND` | `fs`（既定。今のファイル）か`s3` |
 | `LAKE_S3_ENDPOINT` | 例: `http://127.0.0.1:9000` |
 | `LAKE_S3_REGION` | 既定`us-east-1` |
+| `LAKE_SPOOL_DIR` | 実行記録の書きかけの置き場所。既定は今の`raw/`の隣の`spool/`（コンテナでは`/data/spool`） |
 | `AWS_ACCESS_KEY_ID`・`AWS_SECRET_ACCESS_KEY` | サービスの書き込み鍵。自分のバケットと`lake-runs`に、読み書きと一覧（無いキーのHEADが404になるように） |
 
 ## 決まり

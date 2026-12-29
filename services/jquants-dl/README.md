@@ -35,7 +35,8 @@ AdjVo）や会社名・市場区分・業種を持つが日報の構造化は別
 
 ```
 cp .env.example .env  # JQUANTS_API_KEYを実際の値に書き換える
-docker build -t jquants-dl:latest -f docker/Dockerfile .
+# ビルドはリポジトリのルートで行う（common/lakestoreを取り込むため）
+cd ../.. && docker build -t jquants-dl:latest -f services/jquants-dl/docker/Dockerfile .
 ```
 
 ## 日次更新（systemdタイマー）
