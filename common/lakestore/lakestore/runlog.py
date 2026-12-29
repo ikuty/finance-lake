@@ -66,7 +66,9 @@ class RunLog:
     例外で抜けたら`status=failed`、そうでなければ`success`（`fail()`を呼んだら`failed`）。
     """
 
-    def __init__(self, service: str, spool_dir: Path, runs_store: Store) -> None:
+    def __init__(self, service: str, spool_dir: Path, runs_store: Store, *, sync_each: bool = True) -> None:
+        """sync_each=Falseは1件ごとのfsyncを省く（過去分の移行のように、やり直せる大量の書き込み用）。"""
+        self.sync_each = sync_each
         self.service = service
         self.spool_dir = spool_dir / service
         self.runs_store = runs_store
@@ -117,6 +119,7 @@ class RunLog:
         members: Iterable[Mapping[str, Any]] | None = None,
         origin: str = "fetched",
         legacy_path: str | None = None,
+        fetched_at: datetime.datetime | None = None,
     ) -> None:
         """RustFSに置いた1オブジェクトを記録する。membersはzipの中身（member_path・size_bytes・sha256）。"""
         if origin not in ORIGINS:
@@ -136,7 +139,7 @@ class RunLog:
                 "kind": kind,
                 "size_bytes": stored.size_bytes,
                 "sha256": stored.sha256,
-                "fetched_at": _now().isoformat(),
+                "fetched_at": (fetched_at or _now()).isoformat(),
                 "origin": origin,
                 "legacy_path": legacy_path,
                 "members": None if members is None else [dict(m) for m in members],
@@ -150,7 +153,8 @@ class RunLog:
             raise RuntimeError("RunLog is used outside its with block")
         self._file.write(_dumps(record))
         self._file.flush()
-        os.fsync(self._file.fileno())
+        if self.sync_each:
+            os.fsync(self._file.fileno())
 
     def _upload(self, path: Path) -> None:
         self.runs_store.put(_run_key(self.service, path.stem), path.read_bytes(), overwrite=True)

@@ -1,0 +1,34 @@
+# lake-migration
+
+過去分のレイクをRustFSへ移すツール（[移行計画](../../docs/lake_server_migration_plan.md)の9.1）。
+移行が終わったら消す。移行元は読むだけで、書き換えない。
+
+| もの | このツール |
+|---|---|
+| PDF・JSON・HTML・TIF・iXBRL | そのまま写す（キーは`raw/`以下の相対パス） |
+| 一覧APIの応答と退避ファイル | `response/{yyyy}/{mm}/{dd}/{元の更新時刻}.json`にする |
+| EDINETのCSV・XBRL（gz） | 扱わない（`repack`と数える。zipに作り直すツールは次） |
+| `logs`・`*.db`・`staging`・`manifest`など | 移さない（`excluded`）。manifestの中身は目録に入る |
+| どれでもないもの | 移さず、`unknown.txt`に一覧を出す |
+
+## 使い方
+
+必要なのはPython 3.12以上と`boto3`。`PYTHONPATH`に`common/lakestore`を足して動かす。
+
+```bash
+export PYTHONPATH=common/lakestore
+# 分類して数えるだけ（接続しない）
+python3 tools/lake-migration/migrate.py --source <凍結コピー> --work ~/lake-migration --dry-run
+# 試しに少しだけ
+python3 tools/lake-migration/migrate.py --source <凍結コピー> --work ~/lake-migration --only jpx-daily-pdf-dl --limit 100
+# 本番（中断しても同じコマンドで続きから）
+python3 tools/lake-migration/migrate.py --source <凍結コピー> --work ~/lake-migration
+```
+
+`LAKE_S3_ENDPOINT`・`LAKE_S3_ACCESS_KEY_ID`・`LAKE_S3_SECRET_ACCESS_KEY`が要る（6つの原本バケットと
+`lake-runs`に書ける鍵。finance-infraで移行の間だけ作る）。**利用者を作る前に、その鍵で接続しない**
+（RustFSが「存在しない鍵」を覚えてしまう）。
+
+- `--work`には状態ファイル`migrate.db`、未送信の記録、`unknown.txt`・`failed.txt`を置く。
+- `failed.txt`の`conflict`は、同じキーに違う中身がもうある（並行して取り込んだ分など）。上書きしない。
+- 送ったものは実行記録（`lake-runs/migrate/`）に`origin=migrated`で残り、`lake-catalog`が目録へ入れる。
