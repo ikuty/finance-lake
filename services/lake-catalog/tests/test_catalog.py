@@ -193,3 +193,29 @@ def test_slack_failure_does_not_raise(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(urllib.request, "urlopen", boom)
     catalog.send_slack_notification("https://hooks.example/x", "m")
+
+
+def test_ingest_commits_in_batches_and_resumes(
+    lake: DirLake, conn: duckdb.DuckDBPyConnection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for i in range(3):
+        write_run(lake, tmp_path, [(f"d{i}.zip", b"x", {"doc_id": f"D{i}", "writer_meta": {"t": "決算"}})])
+    real = catalog._commit
+    calls: list[int] = []
+
+    def commit_once(c: duckdb.DuckDBPyConnection, batch: catalog.Batch, result: catalog.Result) -> None:
+        calls.append(len(batch.objects))
+        if len(calls) == 2:
+            raise RuntimeError("stopped")
+        real(c, batch, result)
+
+    monkeypatch.setattr(catalog, "_commit", commit_once)
+    with pytest.raises(RuntimeError):
+        catalog.ingest(conn, lake, NOW, catalog.Result(), batch_objects=1)
+    assert one(conn, "SELECT count(*) FROM objects") == [(1,)]
+    monkeypatch.setattr(catalog, "_commit", real)
+    result = catalog.Result()
+    catalog.ingest(conn, lake, NOW, result, batch_objects=1)
+    assert (result.records, result.objects) == (2, 2)
+    assert one(conn, "SELECT count(*), count(DISTINCT key) FROM objects") == [(3, 3)]
+    assert one(conn, "SELECT DISTINCT writer_meta FROM documents") == [('{"t": "決算"}',)]
