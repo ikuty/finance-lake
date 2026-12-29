@@ -1,0 +1,65 @@
+name: Deploy to ikutylake
+
+# 受け側: finance-infra ansible/README.md「イメージのデプロイ」。
+# workflow_dispatchによる手動実行のみ。ikutylakeが起動していることを確かめてから実行する。
+#
+# Secrets:
+#   TS_OAUTH_CLIENT_ID / TS_OAUTH_SECRET  Mac Miniのdeployと同じ
+#   LAKE_HOST                             ikutylakeのtailnetのアドレス
+#   LAKE_SSH_PRIVATE_KEY                  lake-deploy利用者の秘密鍵
+#   LAKE_SSH_KNOWN_HOSTS                  "<LAKE_HOST> ssh-ed25519 AAAA..."（ホスト鍵の確認に使う）
+
+on:
+  workflow_dispatch:
+    inputs:
+      service:
+        description: 入れるサービス
+        type: choice
+        required: true
+        default: all
+        options:
+          - all
+          - jpx-daily-pdf-dl
+          - edinet-dl
+          - mufg-corporate-actions
+          - ir-disclosure-dl
+          - jquants-dl
+          - lake-catalog
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Connect to tailnet
+        uses: tailscale/github-action@v3
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+
+      - name: Pull the images on ikutylake
+        env:
+          SERVICE: ${{ inputs.service }}
+          LAKE_HOST: ${{ secrets.LAKE_HOST }}
+          KEY: ${{ secrets.LAKE_SSH_PRIVATE_KEY }}
+          KNOWN_HOSTS: ${{ secrets.LAKE_SSH_KNOWN_HOSTS }}
+        run: |
+          install -d -m 700 ~/.ssh
+          (umask 077; printf '%s\n' "$KEY" > ~/.ssh/lake-deploy)
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          if [ "$SERVICE" = all ]; then
+            services="jpx-daily-pdf-dl edinet-dl mufg-corporate-actions ir-disclosure-dl jquants-dl lake-catalog"
+          else
+            services="$SERVICE"
+          fi
+          failed=""
+          for s in $services; do
+            echo "== $s"
+            ssh -i ~/.ssh/lake-deploy -o BatchMode=yes -o StrictHostKeyChecking=yes \
+              "lake-deploy@$LAKE_HOST" "$s" || failed="$failed $s"
+          done
+          if [ -n "$failed" ]; then
+            echo "::error::failed:$failed"
+            exit 1
+          fi
