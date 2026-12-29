@@ -219,3 +219,17 @@ def test_ingest_commits_in_batches_and_resumes(
     assert (result.records, result.objects) == (2, 2)
     assert one(conn, "SELECT count(*), count(DISTINCT key) FROM objects") == [(3, 3)]
     assert one(conn, "SELECT DISTINCT writer_meta FROM documents") == [('{"t": "決算"}',)]
+
+
+def test_scrub_visits_every_object_exactly_once_per_cycle(
+    lake: DirLake, conn: duckdb.DuckDBPyConnection, tmp_path: Path
+) -> None:
+    write_run(lake, tmp_path, [(f"d{i}.zip", b"x", {"doc_id": f"D{i}"}) for i in range(60)])
+    catalog.ingest(conn, lake, NOW, catalog.Result())
+    counts = []
+    # 組の数は偶数にする（割り算がDOUBLEになると、偶数のときだけ使われない組ができる）。
+    for day in range(6):
+        result = catalog.Result()
+        catalog.scrub(conn, lake, NOW + datetime.timedelta(days=day), 6, result)
+        counts.append(result.scrubbed)
+    assert sum(counts) == 60 and all(counts)
