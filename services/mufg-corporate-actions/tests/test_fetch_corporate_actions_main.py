@@ -17,6 +17,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import fetch_corporate_actions as fca  # noqa: E402
+from lakestore import Lake  # noqa: E402
 
 LOGGER = logging.getLogger("t-mufg-main")
 
@@ -109,7 +110,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.delenv("SLACK_WEBHOOK_URL", raising=False)
     state: dict[str, Any] = {"fetch": [], "slack": [], "failing": set(), "closed": False}
 
-    def fake_fetch_one(conn: sqlite3.Connection, data_dir: Path, date_str: str, fmt: str,
+    def fake_fetch_one(conn: sqlite3.Connection, lake: Lake, date_str: str, fmt: str,
                        logger: logging.Logger, force: bool, page: object) -> tuple[bool, int]:
         state["fetch"].append((date_str, fmt, force))
         return (fmt not in state["failing"], 1024 * 1024)

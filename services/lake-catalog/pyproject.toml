@@ -1,0 +1,19 @@
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["scripts", "tests"]
+mypy_path = "../../common/lakestore"
+
+[[tool.mypy.overrides]]
+module = ["boto3", "botocore.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["../../common/lakestore", "scripts"]
+
+[tool.coverage.run]
+source = ["scripts"]
+
+[tool.coverage.report]
+fail_under = 90

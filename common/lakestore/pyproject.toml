@@ -1,0 +1,19 @@
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["lakestore", "tests"]
+
+[[tool.mypy.overrides]]
+# boto3 and moto ship without type information here; the S3 client is typed by lakestore.store.S3Client.
+module = ["boto3", "botocore.*", "moto"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.coverage.run]
+source = ["lakestore"]
+
+[tool.coverage.report]
+fail_under = 90

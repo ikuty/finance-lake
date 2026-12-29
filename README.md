@@ -12,6 +12,7 @@
 | [`services/mufg-corporate-actions`](./services/mufg-corporate-actions) | 三菱UFJ eスマート証券（kabu.com）の株式分割・株式併合・商号変更ページを取得・保存する（個人利用限定） |
 | [`services/ir-disclosure-dl`](./services/ir-disclosure-dl) | TDnetを監視し、決算短信・予想の修正（業績・配当・REITの分配金）を検知して東証上場会社情報サービスからPDFを取得・保存する |
 | [`services/jquants-dl`](./services/jquants-dl) | J-Quants APIから株価・銘柄マスタ等を取得・保存する |
+| [`services/lake-catalog`](./services/lake-catalog) | 各サービスの実行記録をDuckLakeの目録へ取り込み、原本を定期照合する（移行先ikutylake用） |
 
 ## 実行基盤
 

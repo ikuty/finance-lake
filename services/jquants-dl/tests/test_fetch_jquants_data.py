@@ -15,6 +15,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import fetch_jquants_data as fjq  # noqa: E402
+from lakestore import FsStore, Lake  # noqa: E402
 
 TEST_LOGGER = logging.getLogger("test-jquants-dl")
 BASE_URL = "https://api.jquants.com/v2/equities/bars/daily"
@@ -42,20 +43,20 @@ def url_error_dns() -> urllib.error.URLError:
     return urllib.error.URLError(socket.gaierror("name resolution failed"))
 
 
-# --- パス構築 ------------------------------------------------------------------
+# --- キー ----------------------------------------------------------------------
 
 
-def test_date_hierarchy_dir_splits_into_yyyy_mm_dd(tmp_path: Path) -> None:
-    assert fjq.date_hierarchy_dir(tmp_path, "2026-10-20") == tmp_path / "2026" / "10" / "20"
+def test_endpoint_key_is_date_hierarchy_and_endpoint_name() -> None:
+    assert fjq.endpoint_key("2026-10-20", "daily_quotes") == "2026/10/20/daily_quotes.json"
+    assert fjq.endpoint_key("2026-10-20", "listed_master") == "2026/10/20/listed_master.json"
 
 
-def test_endpoint_path_uses_endpoint_name_as_filename(tmp_path: Path) -> None:
-    assert fjq.endpoint_path(tmp_path, "2026-10-20", "daily_quotes") == (
-        tmp_path / "2026" / "10" / "20" / "daily_quotes.json"
-    )
-    assert fjq.endpoint_path(tmp_path, "2026-10-20", "listed_master") == (
-        tmp_path / "2026" / "10" / "20" / "listed_master.json"
-    )
+def fs_lake(root: Path) -> Lake:
+    return Lake(FsStore(root, "jquants"))
+
+
+def saved_path(root: Path, date_str: str, endpoint_name: str) -> Path:
+    return root / fjq.endpoint_key(date_str, endpoint_name)
 
 
 # --- recent_dates --------------------------------------------------------------
@@ -157,33 +158,33 @@ def test_fetch_endpoint_follows_pagination(monkeypatch: pytest.MonkeyPatch) -> N
 def test_fetch_one_downloads_and_saves(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=30: FakeResponse(b'{"data": [{}, {}]}'))
 
-    ok, count = fjq.fetch_one("key", tmp_path, "2026-10-20", "daily_quotes", BASE_URL, TEST_LOGGER, force=False)
+    ok, count = fjq.fetch_one("key", fs_lake(tmp_path), "2026-10-20", "daily_quotes", BASE_URL, TEST_LOGGER, force=False)
 
     assert ok is True
     assert count == 2
-    saved = fjq.endpoint_path(tmp_path, "2026-10-20", "daily_quotes")
+    saved = saved_path(tmp_path, "2026-10-20", "daily_quotes")
     assert saved.exists()
     assert not saved.with_suffix(".json.tmp").exists()
 
 
 def test_fetch_one_skips_when_already_exists(tmp_path: Path) -> None:
-    dest = fjq.endpoint_path(tmp_path, "2026-10-20", "daily_quotes")
+    dest = saved_path(tmp_path, "2026-10-20", "daily_quotes")
     dest.parent.mkdir(parents=True)
     dest.write_text('{"data": []}')
 
-    ok, count = fjq.fetch_one("key", tmp_path, "2026-10-20", "daily_quotes", BASE_URL, TEST_LOGGER, force=False)
+    ok, count = fjq.fetch_one("key", fs_lake(tmp_path), "2026-10-20", "daily_quotes", BASE_URL, TEST_LOGGER, force=False)
 
     assert ok is True
     assert count == -1
 
 
 def test_fetch_one_force_refetches_existing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    dest = fjq.endpoint_path(tmp_path, "2026-10-20", "daily_quotes")
+    dest = saved_path(tmp_path, "2026-10-20", "daily_quotes")
     dest.parent.mkdir(parents=True)
     dest.write_text('{"data": ["old"]}')
     monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=30: FakeResponse(b'{"data": [{}]}'))
 
-    ok, count = fjq.fetch_one("key", tmp_path, "2026-10-20", "daily_quotes", BASE_URL, TEST_LOGGER, force=True)
+    ok, count = fjq.fetch_one("key", fs_lake(tmp_path), "2026-10-20", "daily_quotes", BASE_URL, TEST_LOGGER, force=True)
 
     assert ok is True
     assert count == 1
@@ -197,21 +198,21 @@ def test_fetch_one_returns_false_on_failure(tmp_path: Path, monkeypatch: pytest.
 
     monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
 
-    ok, count = fjq.fetch_one("key", tmp_path, "2026-10-20", "daily_quotes", BASE_URL, TEST_LOGGER, force=False)
+    ok, count = fjq.fetch_one("key", fs_lake(tmp_path), "2026-10-20", "daily_quotes", BASE_URL, TEST_LOGGER, force=False)
 
     assert ok is False
     assert count == 0
-    assert not fjq.endpoint_path(tmp_path, "2026-10-20", "daily_quotes").exists()
+    assert not saved_path(tmp_path, "2026-10-20", "daily_quotes").exists()
 
 
 def test_fetch_one_distinguishes_endpoints_at_same_date(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=30: FakeResponse(b'{"data": [{}]}'))
 
-    fjq.fetch_one("key", tmp_path, "2026-10-20", "daily_quotes", BASE_URL, TEST_LOGGER, force=False)
-    fjq.fetch_one("key", tmp_path, "2026-10-20", "listed_master", BASE_URL, TEST_LOGGER, force=False)
+    fjq.fetch_one("key", fs_lake(tmp_path), "2026-10-20", "daily_quotes", BASE_URL, TEST_LOGGER, force=False)
+    fjq.fetch_one("key", fs_lake(tmp_path), "2026-10-20", "listed_master", BASE_URL, TEST_LOGGER, force=False)
 
-    assert fjq.endpoint_path(tmp_path, "2026-10-20", "daily_quotes").exists()
-    assert fjq.endpoint_path(tmp_path, "2026-10-20", "listed_master").exists()
+    assert saved_path(tmp_path, "2026-10-20", "daily_quotes").exists()
+    assert saved_path(tmp_path, "2026-10-20", "listed_master").exists()
 
 
 # --- build_slack_message --------------------------------------------------------

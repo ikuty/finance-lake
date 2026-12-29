@@ -67,6 +67,7 @@ from pathlib import Path
 from typing import Iterator
 
 import boto3
+from lakestore import Lake, open_lake
 
 import backfill_report
 
@@ -306,13 +307,23 @@ def date_hierarchy_dir(base_dir: Path, date_str: str) -> Path:
     return base_dir / year / month / day
 
 
+def detailed_daily_key(date_str: str) -> str:
+    """今の`raw/`以下の相対パス（S3ではそのままキー）。"""
+    year, month, day = date_str.split("-")
+    return f"{FORMAT_DETAILED_DAILY}/{year}/{month}/{day}/stq.pdf"
+
+
+def monthly_ohlc_key(year_month: str) -> str:
+    year, month = year_month.split("-")
+    return f"{FORMAT_MONTHLY_OHLC}/{year}/{month}/stq_monthly.pdf"
+
+
 def detailed_daily_path(data_dir: Path, date_str: str) -> Path:
-    return date_hierarchy_dir(data_dir / "detailed-daily", date_str) / "stq.pdf"
+    return data_dir / detailed_daily_key(date_str)
 
 
 def monthly_ohlc_path(data_dir: Path, year_month: str) -> Path:
-    year, month = year_month.split("-")
-    return data_dir / "monthly-ohlc" / year / month / "stq_monthly.pdf"
+    return data_dir / monthly_ohlc_key(year_month)
 
 
 def save_atomic(path: Path, data: bytes) -> None:
@@ -325,7 +336,7 @@ def save_atomic(path: Path, data: bytes) -> None:
 
 def fetch_detailed_daily(
     conn: sqlite3.Connection,
-    data_dir: Path,
+    lake: Lake,
     days_window: int,
     logger: logging.Logger,
     stats: RunStats | None = None,
@@ -364,15 +375,25 @@ def fetch_detailed_daily(
             continue  # 一覧に無い（週末・休日、またはローリングウィンドウの範囲外）
 
         url = f"https://{BASE_HOST}{rel_path}"
-        dest = detailed_daily_path(data_dir, date_str)
-        if not force and dest.exists():
-            store_progress(conn, date_str, FORMAT_DETAILED_DAILY, "done", url, None)
-            stats.processed.append((date_str, FORMAT_DETAILED_DAILY))
-            continue
-
+        key = detailed_daily_key(date_str)
         try:
+            # s3では確認にも失敗しうるので、取得と同じ扱いにする。
+            if not force and lake.exists(key):
+                store_progress(conn, date_str, FORMAT_DETAILED_DAILY, "done", url, None)
+                stats.processed.append((date_str, FORMAT_DETAILED_DAILY))
+                continue
+
             body = _http_get(url, stats=stats)
-            save_atomic(dest, body)
+            # ここに来るのは、無いか--forceのときだけ。
+            lake.put(
+                key,
+                body,
+                source="jpx-daily-pdf",
+                doc_id=f"{FORMAT_DETAILED_DAILY}/{date_str}",
+                file_date=date_str,
+                kind="pdf",
+                overwrite=force,
+            )
             store_progress(conn, date_str, FORMAT_DETAILED_DAILY, "done", url, None)
             stats.processed.append((date_str, FORMAT_DETAILED_DAILY))
             stats.downloaded_count += 1
@@ -386,7 +407,7 @@ def fetch_detailed_daily(
 
 def fetch_monthly_recent(
     conn: sqlite3.Connection,
-    data_dir: Path,
+    lake: Lake,
     logger: logging.Logger,
     stats: RunStats | None = None,
     force: bool = False,
@@ -420,8 +441,16 @@ def fetch_monthly_recent(
         url = f"https://{BASE_HOST}{rel_path}"
         try:
             body = _http_get(url, stats=stats)
-            dest = monthly_ohlc_path(data_dir, year_month)
-            save_atomic(dest, body)
+            # 最新の月は確定前で更新されうるので、上書きする。
+            lake.put(
+                monthly_ohlc_key(year_month),
+                body,
+                source="jpx-daily-pdf",
+                doc_id=f"{FORMAT_MONTHLY_OHLC}/{year_month}",
+                file_date=f"{year_month}-01",
+                kind="pdf",
+                overwrite=True,
+            )
             store_progress(conn, year_month, FORMAT_MONTHLY_OHLC, "done", url, None)
             stats.processed.append((year_month, FORMAT_MONTHLY_OHLC))
             stats.downloaded_count += 1
@@ -543,8 +572,11 @@ def main() -> None:
     data_dir.mkdir(parents=True, exist_ok=True)
 
     stats = RunStats()
-    fetch_detailed_daily(conn, data_dir, args.days, logger, stats, force=args.force)
-    fetch_monthly_recent(conn, data_dir, logger, stats, force=args.force)
+    with open_lake("jpx-daily-pdf-dl", "jpx-daily-pdf", data_dir) as lake:
+        fetch_detailed_daily(conn, lake, args.days, logger, stats, force=args.force)
+        fetch_monthly_recent(conn, lake, logger, stats, force=args.force)
+        if stats.failed:
+            lake.fail()
 
     try:
         free_bytes = shutil.disk_usage(data_dir).free
@@ -552,6 +584,8 @@ def main() -> None:
         free_bytes = 0
 
     message = build_slack_message(stats, free_bytes)
+    if lake.record_error:
+        message += f"\n⚠️ 実行記録の送信に失敗（次の実行で送る）: {lake.record_error}"
     logger.info("summary: " + message.replace("\n", " / "))
 
     report_url = upload_report_to_s3(db_path, logger)
@@ -561,6 +595,9 @@ def main() -> None:
 
     if slack_webhook_url:
         send_slack_notification(slack_webhook_url, message, logger)
+
+    if lake.record_error:
+        sys.exit(1)
 
 
 if __name__ == "__main__":
