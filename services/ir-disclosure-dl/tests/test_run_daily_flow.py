@@ -277,7 +277,8 @@ def main_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return 2
 
     def fake_pdf(conn: object, client: object, data_dir: Path, delay: float, stats: run_daily.RunStats,
-                 logger: logging.Logger) -> None:
+                 logger: logging.Logger,
+                 lake: object = None) -> None:
         calls["pdf"] += 1
         stats.pdf_downloaded += 1
 

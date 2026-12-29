@@ -726,6 +726,7 @@ def test_run_stops_processing_when_time_budget_exceeded(
         log_path: str,
         enabled_types: set[int],
         etf_fund_keys: set[tuple[str, str]],
+        lake: object = None,
     ) -> int:
         stats.days_processed.append(date_str)
         return 0
@@ -1216,7 +1217,7 @@ def main_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     def fake_run(conn: object, client: object, api_key: str, start: datetime.date, end: datetime.date,
                  delay: float, force: bool, data_dir: Path, logger: logging.Logger, log_path: str,
-                 enabled_types: set[int], time_budget_seconds: float) -> fetch_documents.RunStats:
+                 enabled_types: set[int], time_budget_seconds: float, lake: object) -> fetch_documents.RunStats:
         seen.update(api_key=api_key, start=start, end=end, force=force, types=enabled_types,
                     budget=time_budget_seconds, data_dir=data_dir)
         return fetch_documents.RunStats(start=start, end=end)

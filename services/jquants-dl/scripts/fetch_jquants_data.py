@@ -64,6 +64,8 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
 
+from lakestore import Lake, open_lake
+
 JST = datetime.timezone(datetime.timedelta(hours=9))
 
 ENDPOINTS: dict[str, str] = {
@@ -163,23 +165,11 @@ def fetch_endpoint(base_url: str, api_key: str, date_str: str) -> dict[str, Any]
     return {"data": all_data}
 
 
-def save_atomic(path: Path, data: bytes) -> None:
-    """一時ファイル→renameでアトミックに保存する（他サービスと同じ方針）。"""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.parent / (path.name + ".tmp")
-    tmp_path.write_bytes(data)
-    os.replace(tmp_path, path)
-
-
-def date_hierarchy_dir(base_dir: Path, date_str: str) -> Path:
-    """日付文字列(YYYY-MM-DD)をyyyy/mm/ddの3階層ディレクトリに分解する
+def endpoint_key(date_str: str, endpoint_name: str) -> str:
+    """今の`raw/`以下の相対パス（S3ではそのままキー）。yyyy/mm/ddの3階層
     （edinet-dl/jpx-daily-pdf-dlと同じレイク配置規約）。"""
     year, month, day = date_str.split("-")
-    return base_dir / year / month / day
-
-
-def endpoint_path(data_dir: Path, date_str: str, endpoint_name: str) -> Path:
-    return date_hierarchy_dir(data_dir, date_str) / f"{endpoint_name}.json"
+    return f"{year}/{month}/{day}/{endpoint_name}.json"
 
 
 def recent_dates(end: datetime.date, days_window: int) -> list[str]:
@@ -188,17 +178,25 @@ def recent_dates(end: datetime.date, days_window: int) -> list[str]:
 
 
 def fetch_one(
-    api_key: str, data_dir: Path, date_str: str, endpoint_name: str, base_url: str, logger: logging.Logger, force: bool
+    api_key: str, lake: Lake, date_str: str, endpoint_name: str, base_url: str, logger: logging.Logger, force: bool
 ) -> tuple[bool, int]:
     """1日×1エンドポイント分を取得する。戻り値は (成功したか, 件数(スキップ時は-1))。"""
-    dest = endpoint_path(data_dir, date_str, endpoint_name)
-    if not force and dest.exists():
-        return True, -1
-
+    key = endpoint_key(date_str, endpoint_name)
     try:
+        # s3では確認にも失敗しうるので、取得と同じ扱いにする（Slackに出る）。
+        if not force and lake.exists(key):
+            return True, -1
         result = fetch_endpoint(base_url, api_key, date_str.replace("-", ""))
         body = json.dumps(result, ensure_ascii=False).encode("utf-8")
-        save_atomic(dest, body)
+        lake.put(
+            key,
+            body,
+            source="jquants",
+            doc_id=f"{date_str}/{endpoint_name}",
+            file_date=date_str,
+            kind="json",
+            overwrite=force,
+        )
         count = len(result["data"])
         logger.info(f"{date_str} ({endpoint_name}): 取得成功 ({count}件)")
         return True, count
@@ -257,19 +255,24 @@ def main() -> None:
     target_dates = [args.date] if args.date else recent_dates(today_jst() - datetime.timedelta(days=1), days_window)
 
     results: dict[tuple[str, str], tuple[bool, int]] = {}
-    for date_str in target_dates:
-        for endpoint_name, base_url in ENDPOINTS.items():
-            results[(date_str, endpoint_name)] = fetch_one(
-                api_key, data_dir, date_str, endpoint_name, base_url, logger, args.force
-            )
+    with open_lake("jquants-dl", "jquants", data_dir) as lake:
+        for date_str in target_dates:
+            for endpoint_name, base_url in ENDPOINTS.items():
+                results[(date_str, endpoint_name)] = fetch_one(
+                    api_key, lake, date_str, endpoint_name, base_url, logger, args.force
+                )
+        if not all(ok for ok, _ in results.values()):
+            lake.fail()
 
     summary = build_slack_message(results)
+    if lake.record_error:
+        summary += f"\n⚠️ 実行記録の送信に失敗（次の実行で送る）: {lake.record_error}"
     logger.info(summary.replace("\n", " / "))
 
     if slack_webhook_url:
         send_slack_notification(slack_webhook_url, summary, logger)
 
-    if not all(ok for ok, _ in results.values()):
+    if lake.record_error or not all(ok for ok, _ in results.values()):
         sys.exit(1)
 
 

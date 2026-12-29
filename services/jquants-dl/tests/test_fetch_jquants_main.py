@@ -15,6 +15,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import fetch_jquants_data as fjq  # noqa: E402
+from lakestore import Lake  # noqa: E402
 
 LOGGER = logging.getLogger("t-jq-main")
 
@@ -99,7 +100,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.delenv("DAYS_WINDOW", raising=False)
     seen: dict[str, Any] = {"fetch": [], "slack": [], "ok": True}
 
-    def fake_fetch_one(api_key: str, data_dir: Path, date_str: str, name: str, base_url: str,
+    def fake_fetch_one(api_key: str, lake: Lake, date_str: str, name: str, base_url: str,
                        logger: logging.Logger, force: bool) -> tuple[bool, int]:
         seen["fetch"].append((date_str, name, force))
         return (seen["ok"], 5)
