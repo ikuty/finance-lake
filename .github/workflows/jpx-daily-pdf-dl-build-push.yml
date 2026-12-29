@@ -10,6 +10,8 @@ on:
     branches: [main]
     paths:
       - services/jpx-daily-pdf-dl/**
+      - common/lakestore/lakestore/**
+      - common/lakestore/requirements.txt
       - .github/workflows/jpx-daily-pdf-dl-build-push.yml
 
 jobs:
@@ -29,7 +31,7 @@ jobs:
 
       - uses: docker/build-push-action@v6
         with:
-          context: services/jpx-daily-pdf-dl
+          context: .
           file: services/jpx-daily-pdf-dl/docker/Dockerfile
           push: true
           tags: ghcr.io/${{ github.repository_owner }}/jpx-daily-pdf-dl:latest

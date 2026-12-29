@@ -15,6 +15,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import fetch_jpx_daily as fjd  # noqa: E402
+from lakestore import FsStore, Lake  # noqa: E402
 
 TEST_LOGGER = logging.getLogger("test-jpx-daily-pdf-dl")
 
@@ -60,6 +61,15 @@ def test_date_range_inclusive() -> None:
         datetime.date(2026, 1, 2),
         datetime.date(2026, 1, 3),
     ]
+
+
+def fs_lake(root: Path) -> Lake:
+    return Lake(FsStore(root, "jpx-daily-pdf"))
+
+
+def test_keys_are_the_paths_under_raw() -> None:
+    assert fjd.detailed_daily_key("2026-09-01") == "detailed-daily/2026/09/01/stq.pdf"
+    assert fjd.monthly_ohlc_key("2026-09") == "monthly-ohlc/2026/09/stq_monthly.pdf"
 
 
 # --- パス構築 ------------------------------------------------------------------
@@ -251,7 +261,7 @@ def test_fetch_detailed_daily_downloads_found_dates(tmp_path: Path, monkeypatch:
     pdf_bytes = b"%PDF-fake"
 
     with patch("fetch_jpx_daily._http_get", side_effect=[month_json, pdf_bytes]):
-        fjd.fetch_detailed_daily(conn, tmp_path, days_window=3, logger=TEST_LOGGER)
+        fjd.fetch_detailed_daily(conn, fs_lake(tmp_path), days_window=3, logger=TEST_LOGGER)
 
     dest = fjd.detailed_daily_path(tmp_path, "2026-09-03")
     assert dest.read_bytes() == pdf_bytes
@@ -268,7 +278,7 @@ def test_fetch_detailed_daily_skips_already_done(tmp_path: Path, monkeypatch: py
     fjd.store_progress(conn, "2026-09-03", fjd.FORMAT_DETAILED_DAILY, "done", "https://x/1.pdf", None)
 
     with patch("fetch_jpx_daily._http_get", side_effect=[_month_json({})]) as mock_get:
-        fjd.fetch_detailed_daily(conn, tmp_path, days_window=1, logger=TEST_LOGGER)
+        fjd.fetch_detailed_daily(conn, fs_lake(tmp_path), days_window=1, logger=TEST_LOGGER)
 
     # 月次JSON取得の1回だけ呼ばれ、既にdoneな09-03のPDF自体は取得しに行かない
     assert mock_get.call_count == 1
@@ -284,7 +294,7 @@ def test_fetch_detailed_daily_force_revisits_done_dates(
     month_json = _month_json({"2026-09-03": "/x/stq_20260903.pdf"})
 
     with patch("fetch_jpx_daily._http_get", side_effect=[month_json, b"new-content"]) as mock_get:
-        fjd.fetch_detailed_daily(conn, tmp_path, days_window=1, logger=TEST_LOGGER, force=True)
+        fjd.fetch_detailed_daily(conn, fs_lake(tmp_path), days_window=1, logger=TEST_LOGGER, force=True)
 
     # force=Trueならdoneな日付も対象に含める。ファイルがまだ存在しない今回のケースでは
     # 実際にダウンロードが必要になるため、月次JSON+PDF本体で2回呼ばれる
@@ -304,7 +314,7 @@ def test_fetch_detailed_daily_force_redownloads_even_when_file_already_exists(
     month_json = _month_json({"2026-09-03": "/x/stq_20260903.pdf"})
 
     with patch("fetch_jpx_daily._http_get", side_effect=[month_json, b"new-content"]) as mock_get:
-        fjd.fetch_detailed_daily(conn, tmp_path, days_window=1, logger=TEST_LOGGER, force=True)
+        fjd.fetch_detailed_daily(conn, fs_lake(tmp_path), days_window=1, logger=TEST_LOGGER, force=True)
 
     # force=Trueは「現在の状態（DB・ファイルの両方）を無視して取得する」という定義のため、
     # 既存ファイルの有無に関わらず必ず再ダウンロードする（月次JSON+PDF本体で2回）
@@ -325,7 +335,7 @@ def test_fetch_detailed_daily_skips_download_when_file_exists_and_not_forced(
     month_json = _month_json({"2026-09-03": "/x/stq_20260903.pdf"})
 
     with patch("fetch_jpx_daily._http_get", side_effect=[month_json]) as mock_get:
-        fjd.fetch_detailed_daily(conn, tmp_path, days_window=1, logger=TEST_LOGGER)
+        fjd.fetch_detailed_daily(conn, fs_lake(tmp_path), days_window=1, logger=TEST_LOGGER)
 
     # force無しの場合のみ、無駄なネットワークアクセスを避けるため既存ファイルはスキップする
     assert mock_get.call_count == 1
@@ -342,7 +352,7 @@ def test_fetch_detailed_daily_marks_error_on_download_failure(
 
     month_json = _month_json({"2026-09-03": "/x/stq_20260903.pdf"})
     with patch("fetch_jpx_daily._http_get", side_effect=[month_json, RuntimeError("boom")]):
-        fjd.fetch_detailed_daily(conn, tmp_path, days_window=1, logger=TEST_LOGGER)
+        fjd.fetch_detailed_daily(conn, fs_lake(tmp_path), days_window=1, logger=TEST_LOGGER)
 
     row = conn.execute(
         "SELECT status, message FROM fetch_progress WHERE period = ? AND format = ?",
@@ -364,7 +374,7 @@ def test_fetch_monthly_recent_downloads_all_newly_listed_months(tmp_path: Path) 
     pdf_jan, pdf_feb = b"%PDF-jan", b"%PDF-feb"
 
     with patch("fetch_jpx_daily._http_get", side_effect=[current_html.encode("utf-8"), pdf_jan, pdf_feb]):
-        fjd.fetch_monthly_recent(conn, tmp_path, TEST_LOGGER)
+        fjd.fetch_monthly_recent(conn, fs_lake(tmp_path), TEST_LOGGER)
 
     assert fjd.monthly_ohlc_path(tmp_path, "2025-01").read_bytes() == pdf_jan
     assert fjd.monthly_ohlc_path(tmp_path, "2025-02").read_bytes() == pdf_feb
@@ -381,7 +391,7 @@ def test_fetch_monthly_recent_skips_already_done_non_latest_months(tmp_path: Pat
     )
 
     with patch("fetch_jpx_daily._http_get", side_effect=[current_html.encode("utf-8"), b"%PDF-feb"]) as mock_get:
-        fjd.fetch_monthly_recent(conn, tmp_path, TEST_LOGGER)
+        fjd.fetch_monthly_recent(conn, fs_lake(tmp_path), TEST_LOGGER)
 
     # 03.html自体の取得 + 未取得の2月分のみ。既にdoneな1月分は再取得されない
     assert mock_get.call_count == 2
@@ -398,7 +408,7 @@ def test_fetch_monthly_recent_force_revisits_all_done_months(tmp_path: Path) -> 
     with patch("fetch_jpx_daily._http_get", side_effect=[
         current_html.encode("utf-8"), b"%PDF-jan", b"%PDF-feb",
     ]) as mock_get:
-        fjd.fetch_monthly_recent(conn, tmp_path, TEST_LOGGER, force=True)
+        fjd.fetch_monthly_recent(conn, fs_lake(tmp_path), TEST_LOGGER, force=True)
 
     # force=Trueなので既にdoneな1月分も再取得される（03.html + 1月 + 2月 = 3回）
     assert mock_get.call_count == 3
@@ -415,7 +425,7 @@ def test_fetch_monthly_recent_always_refetches_the_latest_listed_month(tmp_path:
     current_html = '<a href="/x/tvdivq0000001jan-att/202502.pdf">Feb</a>'
 
     with patch("fetch_jpx_daily._http_get", side_effect=[current_html.encode("utf-8"), b"new-content"]):
-        fjd.fetch_monthly_recent(conn, tmp_path, TEST_LOGGER)
+        fjd.fetch_monthly_recent(conn, fs_lake(tmp_path), TEST_LOGGER)
 
     assert dest.read_bytes() == b"new-content"
 
@@ -425,7 +435,7 @@ def test_fetch_monthly_recent_marks_error_on_download_failure(tmp_path: Path) ->
     current_html = '<a href="/x/tvdivq0000001jan-att/202501.pdf">Jan</a>'
 
     with patch("fetch_jpx_daily._http_get", side_effect=[current_html.encode("utf-8"), RuntimeError("boom")]):
-        fjd.fetch_monthly_recent(conn, tmp_path, TEST_LOGGER)
+        fjd.fetch_monthly_recent(conn, fs_lake(tmp_path), TEST_LOGGER)
 
     row = conn.execute(
         "SELECT status, message FROM fetch_progress WHERE period = ? AND format = ?",
@@ -439,7 +449,7 @@ def test_fetch_monthly_recent_does_nothing_when_no_links_listed(tmp_path: Path) 
     conn = fjd.init_db(tmp_path / "index.db")
 
     with patch("fetch_jpx_daily._http_get", return_value=b"<html>no links</html>") as mock_get:
-        fjd.fetch_monthly_recent(conn, tmp_path, TEST_LOGGER)
+        fjd.fetch_monthly_recent(conn, fs_lake(tmp_path), TEST_LOGGER)
 
     mock_get.assert_called_once()
     assert conn.execute("SELECT COUNT(*) FROM fetch_progress").fetchone()[0] == 0
@@ -467,7 +477,7 @@ def test_fetch_detailed_daily_records_stats_on_success(tmp_path: Path, monkeypat
     stats = fjd.RunStats()
 
     with patch("fetch_jpx_daily._http_get", side_effect=[month_json, pdf_bytes]):
-        fjd.fetch_detailed_daily(conn, tmp_path, days_window=1, logger=TEST_LOGGER, stats=stats)
+        fjd.fetch_detailed_daily(conn, fs_lake(tmp_path), days_window=1, logger=TEST_LOGGER, stats=stats)
 
     assert stats.processed == [("2026-09-03", fjd.FORMAT_DETAILED_DAILY)]
     assert stats.failed == {}
@@ -483,7 +493,7 @@ def test_fetch_detailed_daily_records_stats_on_failure(tmp_path: Path, monkeypat
     stats = fjd.RunStats()
 
     with patch("fetch_jpx_daily._http_get", side_effect=[month_json, RuntimeError("boom")]):
-        fjd.fetch_detailed_daily(conn, tmp_path, days_window=1, logger=TEST_LOGGER, stats=stats)
+        fjd.fetch_detailed_daily(conn, fs_lake(tmp_path), days_window=1, logger=TEST_LOGGER, stats=stats)
 
     assert stats.processed == []
     assert stats.failed == {("2026-09-03", fjd.FORMAT_DETAILED_DAILY): "boom"}
@@ -497,7 +507,7 @@ def test_fetch_monthly_recent_records_stats(tmp_path: Path) -> None:
     stats = fjd.RunStats()
 
     with patch("fetch_jpx_daily._http_get", side_effect=[current_html.encode("utf-8"), pdf_jan]):
-        fjd.fetch_monthly_recent(conn, tmp_path, TEST_LOGGER, stats=stats)
+        fjd.fetch_monthly_recent(conn, fs_lake(tmp_path), TEST_LOGGER, stats=stats)
 
     assert stats.processed == [("2025-01", fjd.FORMAT_MONTHLY_OHLC)]
     assert stats.downloaded_count == 1

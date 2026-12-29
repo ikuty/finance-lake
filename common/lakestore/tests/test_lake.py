@@ -21,7 +21,11 @@ def env(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, str]]:
     monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", "/dev/null")
     monkeypatch.delenv("AWS_PROFILE", raising=False)
     with mock_aws():
-        yield {"LAKE_BACKEND": "s3", "LAKE_S3_ENDPOINT": "https://s3.us-east-1.amazonaws.com"}
+        yield {
+            "LAKE_BACKEND": "s3",
+            "LAKE_S3_ENDPOINT": "https://s3.us-east-1.amazonaws.com",
+            "LAKE_S3_ACCESS_KEY_ID": "test", "LAKE_S3_SECRET_ACCESS_KEY": "test",
+        }
 
 
 def _create(*buckets: str) -> Any:

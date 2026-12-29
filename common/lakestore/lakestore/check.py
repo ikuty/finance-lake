@@ -4,7 +4,7 @@
 確かめて、作ったオブジェクトとバケットを消す。バケットを作れる鍵（root）で実行する。
 既に`lake-check`があるときは何もせずに失敗する。
 
-    LAKE_S3_ENDPOINT=http://127.0.0.1:9000 AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... \
+    LAKE_S3_ENDPOINT=http://127.0.0.1:9000 LAKE_S3_ACCESS_KEY_ID=... LAKE_S3_SECRET_ACCESS_KEY=... \
         python -m lakestore.check
 """
 from __future__ import annotations

@@ -10,7 +10,7 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 DEFAULT_REGION = "us-east-1"
 
@@ -125,17 +125,24 @@ class S3Store:
 
 
 def s3_client(env: Mapping[str, str]) -> S3Client:
-    """LAKE_S3_ENDPOINTと、boto3の標準の環境変数（AWS_ACCESS_KEY_ID等）から作る。"""
+    """LAKE_S3_*の環境変数から作る。
+
+    鍵をAWS_ACCESS_KEY_ID等にしないのは、本物のAWS（進捗レポートの公開）の鍵を使う
+    サービスがあるため。
+    """
     import boto3
     from botocore.config import Config
 
-    client: S3Client = boto3.client(
+    # boto3の型定義（boto3-stubs）があるサービスとないサービスの両方で型が通るようにcastする。
+    client: object = boto3.client(
         "s3",
         endpoint_url=env["LAKE_S3_ENDPOINT"],
         region_name=env.get("LAKE_S3_REGION", DEFAULT_REGION),
+        aws_access_key_id=env["LAKE_S3_ACCESS_KEY_ID"],
+        aws_secret_access_key=env["LAKE_S3_SECRET_ACCESS_KEY"],
         config=Config(s3={"addressing_style": "path"}, retries={"mode": "standard", "max_attempts": 5}),
     )
-    return client
+    return cast(S3Client, client)
 
 
 def open_store(bucket: str, fs_root: Path, env: Mapping[str, str] | None = None) -> Store:

@@ -60,7 +60,7 @@ def test_bad_key(store: Store, key: str) -> None:
 
 def test_open_store(tmp_path: Path) -> None:
     assert isinstance(open_store("jquants", tmp_path, {}), FsStore)
-    s3 = {"LAKE_BACKEND": "s3", "LAKE_S3_ENDPOINT": "http://127.0.0.1:1"}
+    s3 = {"LAKE_BACKEND": "s3", "LAKE_S3_ENDPOINT": "http://127.0.0.1:1", "LAKE_S3_ACCESS_KEY_ID": "test", "LAKE_S3_SECRET_ACCESS_KEY": "test"}
     assert isinstance(open_store("jquants", tmp_path, s3), S3Store)
     with pytest.raises(ValueError):
         open_store("jquants", tmp_path, {"LAKE_BACKEND": "nfs"})
