@@ -3,12 +3,12 @@ from __future__ import annotations
 
 import contextlib
 import os
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
 from lakestore.runlog import RUNS_BUCKET, RunLog
-from lakestore.store import Store, open_store
+from lakestore.store import FsStore, Store, open_store
 
 
 class Lake:
@@ -17,6 +17,11 @@ class Lake:
         self.run = run
         # 実行記録を送れなかったときの理由（記録はspoolに残り、次の実行で送る）。
         self.record_error: str | None = None
+
+    @property
+    def as_is(self) -> bool:
+        """今のファイル以外（S3）に置くか。原本の形を変えて保存するサービスが分岐に使う。"""
+        return not isinstance(self.store, FsStore)
 
     def exists(self, key: str) -> bool:
         return self.store.exists(key)
@@ -33,6 +38,7 @@ class Lake:
         overwrite: bool = False,
         entity_code: str | None = None,
         writer_meta: Mapping[str, Any] | None = None,
+        members: Iterable[Mapping[str, Any]] | None = None,
     ) -> None:
         stored = self.store.put(key, data, overwrite=overwrite)
         if self.run is not None:
@@ -44,6 +50,7 @@ class Lake:
                 kind=kind,
                 entity_code=entity_code,
                 writer_meta=writer_meta,
+                members=members,
             )
 
     def fail(self) -> None:

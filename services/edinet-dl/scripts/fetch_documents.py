@@ -93,6 +93,7 @@ import argparse
 import csv
 import datetime
 import gzip
+import hashlib
 import http.client
 import io
 import json
@@ -111,6 +112,7 @@ from pathlib import Path
 from typing import Any, Iterator, Protocol
 
 import boto3
+from lakestore import Lake, open_lake
 
 import backfill_report
 
@@ -486,6 +488,45 @@ def doc_output_path(data_dir: Path, file_date: str, edinet_code: str, doc_id: st
     return type_dir / f"{doc_id}.pdf"
 
 
+def list_response_key(file_date: str, fetched_at: datetime.datetime) -> str:
+    """S3では取得のたびに別のキーにする（上書きも退避も要らない）。最新は目録が指す。"""
+    year, month, day = file_date.split("-")
+    return f"response/{year}/{month}/{day}/{fetched_at:%Y%m%dT%H%M%S%f}.json"
+
+
+def document_key(file_date: str, edinet_code: str, doc_id: str, type_code: int) -> str:
+    """S3のキー。zipで届くtypeは展開せず`{docID}.zip`のまま置く。"""
+    year, month, day = file_date.split("-")
+    extension = "zip" if type_code in ARCHIVE_TYPES else "pdf"
+    return f"{year}/{month}/{day}/{edinet_code}/{TYPE_SUFFIX[type_code]}/{doc_id}.{extension}"
+
+
+def zip_members(zip_bytes: bytes) -> list[dict[str, Any]]:
+    """zipの中身の一覧（目録用）。全メンバーを読むので、壊れたzipはここで例外になる。"""
+    members: list[dict[str, Any]] = []
+    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+        for info in zf.infolist():
+            if info.is_dir():
+                continue
+            data = zf.read(info)
+            members.append(
+                {"member_path": info.filename, "size_bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+            )
+    return members
+
+
+def put_list_response(lake: Lake, file_date: str, data: dict[str, Any]) -> None:
+    body = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
+    lake.put(
+        list_response_key(file_date, datetime.datetime.now(JST)),
+        body,
+        source="edinet",
+        doc_id=f"response/{file_date}",
+        file_date=file_date,
+        kind="json",
+    )
+
+
 def save_atomic(path: Path, data: bytes) -> None:
     """一時ファイル→renameでアトミックに保存する。中断時に壊れたファイルが残らないようにする。"""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -540,10 +581,15 @@ def download_doc_files(
     stats: RunStats,
     logger: logging.Logger,
     enabled_types: set[int],
+    lake: Lake | None = None,
 ) -> bool:
     """対象docIDの、フラグが立っておりenabled_typesに含まれるtypeをダウンロードする。
     既に存在するファイルはスキップする。全て成功（またはスキップ）すればTrue、1件でも
-    失敗すればFalseを返す。"""
+    失敗すればFalseを返す。
+
+    lakeがS3のときは、届いたzip・PDFをそのまま置く。それ以外は今どおりdata_dirへ
+    （zipは展開して1ファイルずつgzip）。"""
+    s3 = lake if lake is not None and lake.as_is else None
     doc_id = doc["docID"]
     edinet_code = doc["edinetCode"]
     ok = True
@@ -553,11 +599,32 @@ def download_doc_files(
         if doc.get(flag_name) != "1":
             continue
         dest = doc_output_path(data_dir, date_str, edinet_code, doc_id, type_code)
-        if dest.exists():
+        key = document_key(date_str, edinet_code, doc_id, type_code)
+        try:
+            if s3.exists(key) if s3 is not None else dest.exists():
+                continue
+        except Exception as e:
+            ok = False
+            logger.error(f"{date_str} {doc_id} edinetCode={edinet_code} type={type_code}: 確認に失敗 ({e})")
             continue
         try:
             body = fetch_document_file(client, doc_id, type_code, api_key, stats)
-            if type_code in ARCHIVE_TYPES:
+            if s3 is not None:
+                members = zip_members(body) if type_code in ARCHIVE_TYPES else None
+                s3.put(
+                    key,
+                    body,
+                    source="edinet",
+                    doc_id=doc_id,
+                    file_date=date_str,
+                    entity_code=edinet_code,
+                    kind="zip" if type_code in ARCHIVE_TYPES else "pdf",
+                    members=members,
+                )
+                # 件数は今と比べられるように、zipは中のファイル数で数える。
+                stats.downloaded_count += 1 if members is None else len(members)
+                stats.downloaded_bytes += len(body)
+            elif type_code in ARCHIVE_TYPES:
                 strip_prefix = ARCHIVE_STRIP_PREFIX.get(type_code, "")
                 file_count, written_bytes = extract_and_gzip(body, dest, strip_prefix=strip_prefix)
                 stats.downloaded_count += file_count
@@ -642,6 +709,7 @@ def process_day(
     log_path: str,
     enabled_types: set[int],
     etf_fund_keys: set[tuple[str, str]] | None = None,
+    lake: Lake | None = None,
 ) -> int:
     """対象日の一覧取得〜書類本体ダウンロード〜fetch_progress更新までを行う。
     戻り値はsecCode絞り込み後の対象件数。"""
@@ -649,7 +717,10 @@ def process_day(
         etf_fund_keys = set()
     day_start = time.monotonic()
     data = fetch_day(client, date_str, api_key, stats)
-    save_list_response(data_dir, date_str, data)
+    if lake is not None and lake.as_is:
+        put_list_response(lake, date_str, data)
+    else:
+        save_list_response(data_dir, date_str, data)
     all_results = data.get("results", [])
     targets = [
         r
@@ -664,7 +735,9 @@ def process_day(
     day_start_downloaded_count = stats.downloaded_count
     last_progress_at = time.monotonic()
     for i, doc in enumerate(targets, start=1):
-        ok = download_doc_files(client, doc, date_str, data_dir, api_key, delay, stats, logger, enabled_types)
+        ok = download_doc_files(
+            client, doc, date_str, data_dir, api_key, delay, stats, logger, enabled_types, lake
+        )
         if not ok:
             failed_doc_ids.append(doc["docID"])
 
@@ -728,6 +801,7 @@ def run(
     log_path: str,
     enabled_types: set[int],
     time_budget_seconds: float = DEFAULT_TIME_BUDGET_SECONDS,
+    lake: Lake | None = None,
 ) -> RunStats:
     dates = list(date_range(start, end))
     todo = [d for d in dates if force or not already_done(conn, d.isoformat())]
@@ -756,7 +830,8 @@ def run(
         date_str = d.isoformat()
         try:
             process_day(
-                conn, client, date_str, api_key, data_dir, delay, stats, logger, log_path, enabled_types, etf_fund_keys
+                conn, client, date_str, api_key, data_dir, delay, stats, logger, log_path, enabled_types, etf_fund_keys,
+                lake,
             )
         except RateLimitedError as e:
             logger.error(f"[{i + 1}/{len(todo)}] {date_str}: 中断 ({e})")
@@ -911,10 +986,13 @@ def main() -> None:
 
     client = EdinetHttpClient()
     try:
-        stats = run(
-            conn, client, api_key, start, end, delay, args.force, data_dir, logger, log_path, enabled_types,
-            time_budget_seconds=time_budget_seconds,
-        )
+        with open_lake("edinet-dl", "edinet", data_dir) as lake:
+            stats = run(
+                conn, client, api_key, start, end, delay, args.force, data_dir, logger, log_path, enabled_types,
+                time_budget_seconds=time_budget_seconds, lake=lake,
+            )
+            if stats.days_failed:
+                lake.fail()
     finally:
         client.close()
 
@@ -924,6 +1002,8 @@ def main() -> None:
         free_bytes = 0
 
     message = build_slack_message(stats, free_bytes)
+    if lake.record_error:
+        message += f"\n⚠️ 実行記録の送信に失敗（次の実行で送る）: {lake.record_error}"
     logger.info("summary: " + message.replace("\n", " / "))
 
     report_url = upload_report_to_s3(db_path, logger)
@@ -933,6 +1013,9 @@ def main() -> None:
 
     if slack_webhook_url:
         send_slack_notification(slack_webhook_url, message, logger)
+
+    if lake.record_error:
+        sys.exit(1)
 
 
 if __name__ == "__main__":
