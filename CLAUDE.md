@@ -10,6 +10,7 @@
 ```
 finance-lake/
 ├── services/             # サービスごとに自己完結（scripts/tests/docker/systemd/docs等）
+├── common/lakestore/     # 全サービスで使う保存層（S3/ファイルの切り替え、実行記録）
 ├── docs/
 │   ├── mac_mini_setup_runbook.md   # 実行基盤（Mac Mini）自体のセットアップ
 │   ├── backup_runbook.md           # レイク生データのバックアップ手順
@@ -115,8 +116,11 @@ GitHub上のdefault branchは`main`のまま（変更していない）。PRのb
 - データレイク専用サーバー（ikutylake）への移行（2026-12-28計画、案）: 取り込みサービスと生データを
   RustFS＋DuckLakeの目録へ移し、EDINETのzipはそのまま保存する。計画は
   `docs/lake_server_migration_plan.md`（決めることは2026-12-28に決定済み）。機材全体（電源・
-  バックアップ・ネットワーク・点検・Ansible）はfinance-infraの`docs/system_design.md`。次は段階0
-  （ファン・SSD、ユーザー）と段階1（finance-infraのplaybookのPR）。
+  バックアップ・ネットワーク・点検・Ansible）はfinance-infraの`docs/system_design.md`。段階1は適用済み
+  （2026-12-29）。ファンは年明けになるため、段階2を先に進める。PRは次の順: (1) `common/lakestore`、
+  (2) `jquants-dl`・`mufg-corporate-actions`（Dockerのビルドの起点をルートに変える）、(3) `jpx-daily-pdf-dl`、
+  (4) `edinet-dl`、(5) `ir-disclosure-dl`、(6) `lake-catalog`。サービスごとの書き込み鍵（自分のバケットと
+  `lake-runs`）と`lake_services`ロールはfinance-infraで行う。
 - マージ済みの作業ブランチ（5本、2026-09〜11）と、`services/jquants-validate`の
   調査用スクリプト（`scratch_*.py`）を整理する。
 
