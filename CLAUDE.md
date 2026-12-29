@@ -117,11 +117,12 @@ GitHub上のdefault branchは`main`のまま（変更していない）。PRのb
   RustFS＋DuckLakeの目録へ移し、EDINETのzipはそのまま保存する。計画は
   `docs/lake_server_migration_plan.md`（決めることは2026-12-28に決定済み）。機材全体（電源・
   バックアップ・ネットワーク・点検・Ansible）はfinance-infraの`docs/system_design.md`。段階1は適用済み
-  （2026-12-29）。ファンは年明けになるため、段階2を先に進める。(1)〜(4)（#77〜#80）と(5)は実装済み（実機の
+  （2026-12-29）。ファンは年明けになるため、段階2を先に進める。段階2のコード(1)〜(6)（#77〜#81とlake-catalog）は実装済み（実機の
   `lakestore.check`は2026-12-29に合格）。PRは次の順: (1) `common/lakestore`、
   (2) `jquants-dl`・`mufg-corporate-actions`（Dockerのビルドの起点をルートに変える）、(3) `jpx-daily-pdf-dl`、
   (4) `edinet-dl`、(5) `ir-disclosure-dl`、(6) `lake-catalog`。サービスごとの書き込み鍵（自分のバケットと
-  `lake-runs`）と`lake_services`ロールはfinance-infraで行う。
+  `lake-runs`）、ikutylakeのunitとタイマー（`lake_services`ロール）はfinance-infraで行う。
+  本番への反映（`fs`のまま。年明けの営業日の前）もこれから。
 - マージ済みの作業ブランチ（5本、2026-09〜11）と、`services/jquants-validate`の
   調査用スクリプト（`scratch_*.py`）を整理する。
 

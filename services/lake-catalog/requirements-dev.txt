@@ -1,0 +1,5 @@
+pytest~=9.1
+mypy~=2.3
+pytest-cov~=7.1
+# S3を読む部分のテストに使う。
+-r ../../common/lakestore/requirements.txt
