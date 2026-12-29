@@ -260,11 +260,13 @@ def _commit(conn: duckdb.DuckDBPyConnection, batch: Batch, result: Result) -> No
         (bucket, key, m["member_path"], m["size_bytes"], m["sha256"])
         for (bucket, key), o in objects.items() for m in o["members"] or []
     ])
-    # 同じ書類・種類に複数のオブジェクトがあるとき（一覧APIの応答）、最後に取ったものが最新。
+    # 一覧APIの応答は同じ日に何度も取るので、最後に取ったものが最新。ほかは全部が最新
+    # （EDINETの1書類にはCSVとXBRLのzipがある）。
     conn.execute("""
         CREATE OR REPLACE TEMP TABLE latest AS
         SELECT bucket, key, row_number() OVER (
-                   PARTITION BY source, doc_id, kind ORDER BY fetched_at DESC, key DESC) = 1 AS is_latest
+                   PARTITION BY source, doc_id, kind, CASE WHEN doc_id LIKE 'response/%' THEN '' ELSE key END
+                   ORDER BY fetched_at DESC, key DESC) = 1 AS is_latest
         FROM objects WHERE (source, doc_id) IN (SELECT source, doc_id FROM new_docs)
     """)
     conn.execute("UPDATE objects SET is_latest = l.is_latest FROM latest l "

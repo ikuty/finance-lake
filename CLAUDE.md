@@ -125,7 +125,7 @@ GitHub上のdefault branchは`main`のまま（変更していない）。PRのb
   ikutylakeへのイメージは`deploy-ikutylake.yml`（手動実行）で入れる。
   Mac Miniへの反映（`fs`のまま）とikutylakeへのイメージの配置は2026-12-29に済んだ。
   段階3（過去分の移行）に着手した。分け方と扱いは移行計画9.1。(1)lake-catalog（#88）と(2)そのまま
-  写すツール（`tools/lake-migration`）は実装済み。
+  写すツール（`tools/lake-migration`）、(3)EDINETのzipの作り直しは実装済み。
 - マージ済みの作業ブランチ（5本、2026-09〜11）と、`services/jquants-validate`の
   調査用スクリプト（`scratch_*.py`）を整理する。
 

@@ -7,7 +7,7 @@
 |---|---|
 | PDF・JSON・HTML・TIF・iXBRL | そのまま写す（キーは`raw/`以下の相対パス） |
 | 一覧APIの応答と退避ファイル | `response/{yyyy}/{mm}/{dd}/{元の更新時刻}.json`にする |
-| EDINETのCSV・XBRL（gz） | 扱わない（`repack`と数える。zipに作り直すツールは次） |
+| EDINETのCSV・XBRL（gz） | 書類ごとのzip（`…/{csv,xbrl}/{docID}.zip`）に作り直す。開き直して照合できたものだけ置き、できないものはgzのまま置く |
 | `logs`・`*.db`・`staging`・`manifest`など | 移さない（`excluded`）。manifestの中身は目録に入る |
 | どれでもないもの | 移さず、`unknown.txt`に一覧を出す |
 
@@ -30,5 +30,6 @@ python3 tools/lake-migration/migrate.py --source <凍結コピー> --work ~/lake
 （RustFSが「存在しない鍵」を覚えてしまう）。
 
 - `--work`には状態ファイル`migrate.db`、未送信の記録、`unknown.txt`・`failed.txt`を置く。
+- zipは同じ入力から同じバイト列になるので、やり直しても衝突しない。`repack_failed.txt`はgzのまま置いた書類と理由。
 - `failed.txt`の`conflict`は、同じキーに違う中身がもうある（並行して取り込んだ分など）。上書きしない。
 - 送ったものは実行記録（`lake-runs/migrate/`）に`origin=migrated`で残り、`lake-catalog`が目録へ入れる。
