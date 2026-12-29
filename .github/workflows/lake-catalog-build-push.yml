@@ -1,7 +1,7 @@
 name: lake-catalog - Build and push image
 
 # 設計: services/lake-catalog/README.md
-# 実行先はikutylake。反映の方法は未定（deployワークフローはまだ無い）。
+# 実行先はikutylake。反映はdeploy-ikutylake.ymlで行う。
 
 on:
   push:
