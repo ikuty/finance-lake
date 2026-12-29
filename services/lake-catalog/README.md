@@ -29,7 +29,8 @@ docker build -t lake-catalog:latest -f services/lake-catalog/docker/Dockerfile .
 docker run --rm --network host --env-file services/lake-catalog/.env lake-catalog:latest
 ```
 
-ikutylakeのsystemdのunitとタイマーは、まだ無い（時刻を決めるのはユーザー）。
+ikutylakeでは、finance-infraの日次ジョブが取り込みサービスの後に動かす。イメージは「Deploy to ikutylake」
+ワークフローで入れる。
 
 ## 必要な権限
 

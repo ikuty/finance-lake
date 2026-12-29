@@ -121,7 +121,8 @@ GitHub上のdefault branchは`main`のまま（変更していない）。PRのb
   `lakestore.check`は2026-12-29に合格）。PRは次の順: (1) `common/lakestore`、
   (2) `jquants-dl`・`mufg-corporate-actions`（Dockerのビルドの起点をルートに変える）、(3) `jpx-daily-pdf-dl`、
   (4) `edinet-dl`、(5) `ir-disclosure-dl`、(6) `lake-catalog`。サービスごとの書き込み鍵（自分のバケットと
-  `lake-runs`）、ikutylakeのunitとタイマー（`lake_services`ロール）はfinance-infraで行う。
+  `lake-runs`）、ikutylakeのunitとタイマー（`lake_services`ロール）はfinance-infraで行う（適用済み）。
+  ikutylakeへのイメージは`deploy-ikutylake.yml`（手動実行）で入れる。
   本番への反映（`fs`のまま。年明けの営業日の前）もこれから。
 - マージ済みの作業ブランチ（5本、2026-09〜11）と、`services/jquants-validate`の
   調査用スクリプト（`scratch_*.py`）を整理する。
