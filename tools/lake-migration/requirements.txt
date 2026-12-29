@@ -1,0 +1,2 @@
+# 動かすのに必要なのはboto3だけ（ikutybackupではaptのpython3-boto3を使う）。
+-r ../../common/lakestore/requirements.txt
