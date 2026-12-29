@@ -84,15 +84,40 @@ jobs:
       - name: pytest
         run: pytest -q --cov
 
+  # 過去分の移行ツール（使い捨て。移行が終わったら消す）。
+  lake-migration:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tools/lake-migration
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: tools/lake-migration/requirements*.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: mypy --strict
+        run: mypy
+
+      - name: pytest
+        run: pytest -q --cov
+
   # ブランチ保護で必須にするのはこのジョブ 1 つ。matrix が 1 つでも失敗・キャンセルなら失敗する。
   check:
     if: always()
-    needs: [service, lakestore]
+    needs: [service, lakestore, lake-migration]
     runs-on: ubuntu-latest
     steps:
       - name: All services passed
         run: |
-          if [ "${{ needs.service.result }}" != "success" ] || [ "${{ needs.lakestore.result }}" != "success" ]; then
-            echo "service jobs: ${{ needs.service.result }}, lakestore: ${{ needs.lakestore.result }}"
+          if [ "${{ needs.service.result }}" != "success" ] || [ "${{ needs.lakestore.result }}" != "success" ] \
+            || [ "${{ needs.lake-migration.result }}" != "success" ]; then
+            echo "service: ${{ needs.service.result }}, lakestore: ${{ needs.lakestore.result }}, lake-migration: ${{ needs.lake-migration.result }}"
             exit 1
           fi
