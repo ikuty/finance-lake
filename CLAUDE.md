@@ -123,7 +123,8 @@ GitHub上のdefault branchは`main`のまま（変更していない）。PRのb
   (4) `edinet-dl`、(5) `ir-disclosure-dl`、(6) `lake-catalog`。サービスごとの書き込み鍵（自分のバケットと
   `lake-runs`）、ikutylakeのunitとタイマー（`lake_services`ロール）はfinance-infraで行う（適用済み）。
   ikutylakeへのイメージは`deploy-ikutylake.yml`（手動実行）で入れる。
-  本番への反映（`fs`のまま。年明けの営業日の前）もこれから。
+  Mac Miniへの反映（`fs`のまま）とikutylakeへのイメージの配置は2026-12-29に済んだ。
+  段階3（過去分の移行）に着手した。分け方と扱いは移行計画9.1。
 - マージ済みの作業ブランチ（5本、2026-09〜11）と、`services/jquants-validate`の
   調査用スクリプト（`scratch_*.py`）を整理する。
 
