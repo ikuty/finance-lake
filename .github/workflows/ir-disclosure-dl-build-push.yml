@@ -10,6 +10,8 @@ on:
     branches: [main]
     paths:
       - services/ir-disclosure-dl/**
+      - common/lakestore/lakestore/**
+      - common/lakestore/requirements.txt
       - .github/workflows/ir-disclosure-dl-build-push.yml
 
 jobs:
@@ -29,7 +31,7 @@ jobs:
 
       - uses: docker/build-push-action@v6
         with:
-          context: services/ir-disclosure-dl
+          context: .
           file: services/ir-disclosure-dl/docker/Dockerfile
           push: true
           tags: ghcr.io/${{ github.repository_owner }}/ir-disclosure-dl:latest

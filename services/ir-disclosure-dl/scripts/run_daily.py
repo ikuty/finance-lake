@@ -51,6 +51,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 import boto3
+from lakestore import Lake, open_lake
 
 import db
 import jpx_disclosure_client
@@ -188,6 +189,48 @@ def build_pdf_metadata(
     }
 
 
+def document_key(event_date: str, edinet_code: str, filename: str) -> str:
+    """S3のキー。今の`raw/`以下の相対パスと同じ。"""
+    year, month, day = event_date.split("-")
+    return f"{year}/{month}/{day}/{edinet_code}/{filename}"
+
+
+def save_to_s3(
+    lake: Lake,
+    client: jpx_disclosure_client.HttpClientLike,
+    event: sqlite3.Row,
+    sec_code: str,
+    match: jpx_disclosure_client.JpxDisclosure,
+) -> str:
+    """1書類をS3へ置き、PDFのキーを返す。PDFとiXBRLを両方取れてから置く（片方だけの書類を
+    目録に載せない）。メタデータは目録の行になる（PDFの記録のwriter_meta）。移行期間はJSONも置く。
+    再試行で同じキーに書くことがあるので、今のファイル保存と同じく上書きする。"""
+    event_date, edinet_code = event["event_date"], event["edinet_code"]
+    basename = match.pdf_url.rsplit("/", 1)[-1]
+    stem = basename.rsplit(".", 1)[0]
+    body = jpx_disclosure_client.download_pdf(client, match.pdf_url)
+    files = []
+    if match.ixbrl_url:
+        ixbrl_body = jpx_disclosure_client.download_ixbrl(client, match.ixbrl_url)
+        files.append((match.ixbrl_url.rsplit("/", 1)[-1], ixbrl_body, "ixbrl"))
+    metadata = build_pdf_metadata(event, sec_code, match)
+    files.append((basename, body, "pdf"))
+    files.append((f"{stem}.json", json.dumps(metadata, ensure_ascii=False, indent=2).encode("utf-8"), "json"))
+    for filename, data, kind in files:
+        lake.put(
+            document_key(event_date, edinet_code, filename),
+            data,
+            source="ir-disclosure",
+            doc_id=stem,
+            file_date=event_date,
+            entity_code=edinet_code,
+            kind=kind,
+            writer_meta=metadata if kind == "pdf" else None,
+            overwrite=True,
+        )
+    return document_key(event_date, edinet_code, basename)
+
+
 def process_tdnet_watch(
     conn: sqlite3.Connection,
     client: tdnet_client.HttpClientLike,
@@ -218,6 +261,7 @@ def process_pdf_downloads(
     delay: float,
     stats: RunStats,
     logger: logging.Logger,
+    lake: Lake | None = None,
 ) -> None:
     pending = db.pending_tdnet_events(conn)
     logger.info(f"PDF取得対象: {len(pending)}件")
@@ -281,36 +325,40 @@ def process_pdf_downloads(
                         )
                     continue
 
-                body = jpx_disclosure_client.download_pdf(client, match.pdf_url)
-                basename = match.pdf_url.rsplit("/", 1)[-1]
-                dest = date_hierarchy_dir(data_dir, event["event_date"]) / event["edinet_code"] / basename
-                save_atomic(dest, body)
+                if lake is not None and lake.as_is:
+                    saved = save_to_s3(lake, client, event, sec_code, match)
+                else:
+                    body = jpx_disclosure_client.download_pdf(client, match.pdf_url)
+                    basename = match.pdf_url.rsplit("/", 1)[-1]
+                    dest = date_hierarchy_dir(data_dir, event["event_date"]) / event["edinet_code"] / basename
+                    save_atomic(dest, body)
 
-                # REIT（投資法人）の決算短信にはiXBRL（inline XBRL）HTMLファイルが付随する
-                # （2026-10-11追加、docs/reit_support_design.md参照）。PDFと同じ場所に
-                # そのままのファイル名で保存する。取得失敗時はPDFも含めてイベント全体を
-                # 再試行対象にする（下のexceptブロックに委ねる、部分的な成功を記録しない）。
-                if match.ixbrl_url:
-                    ixbrl_body = jpx_disclosure_client.download_ixbrl(client, match.ixbrl_url)
-                    ixbrl_basename = match.ixbrl_url.rsplit("/", 1)[-1]
-                    save_atomic(dest.parent / ixbrl_basename, ixbrl_body)
+                    # REIT（投資法人）の決算短信にはiXBRL（inline XBRL）HTMLファイルが付随する
+                    # （2026-10-11追加、docs/reit_support_design.md参照）。PDFと同じ場所に
+                    # そのままのファイル名で保存する。取得失敗時はPDFも含めてイベント全体を
+                    # 再試行対象にする（下のexceptブロックに委ねる、部分的な成功を記録しない）。
+                    if match.ixbrl_url:
+                        ixbrl_body = jpx_disclosure_client.download_ixbrl(client, match.ixbrl_url)
+                        ixbrl_basename = match.ixbrl_url.rsplit("/", 1)[-1]
+                        save_atomic(dest.parent / ixbrl_basename, ixbrl_body)
 
-                metadata = build_pdf_metadata(event, sec_code, match)
-                metadata_json = json.dumps(metadata, ensure_ascii=False, indent=2).encode("utf-8")
-                save_atomic(dest.with_suffix(".json"), metadata_json)
-                # 後段の取り込み済み判定用の書き込み記録（manifest.py参照）。失敗したら例外として
-                # 扱い、このイベントを翌日の再試行に回す（取り直しで同じ行がもう一度追記されても、後の行が正）。
-                written = [dest.name, dest.with_suffix(".json").name]
-                if match.ixbrl_url:
-                    written.append(match.ixbrl_url.rsplit("/", 1)[-1])
-                manifest.append_entries(
-                    manifest.manifest_dir_for(data_dir),
-                    [manifest.make_entry(event["event_date"], event["edinet_code"], dest.stem, metadata, written)],
-                )
+                    metadata = build_pdf_metadata(event, sec_code, match)
+                    metadata_json = json.dumps(metadata, ensure_ascii=False, indent=2).encode("utf-8")
+                    save_atomic(dest.with_suffix(".json"), metadata_json)
+                    # 後段の取り込み済み判定用の書き込み記録（manifest.py参照）。失敗したら例外として
+                    # 扱い、このイベントを翌日の再試行に回す（取り直しで同じ行がもう一度追記されても、後の行が正）。
+                    written = [dest.name, dest.with_suffix(".json").name]
+                    if match.ixbrl_url:
+                        written.append(match.ixbrl_url.rsplit("/", 1)[-1])
+                    manifest.append_entries(
+                        manifest.manifest_dir_for(data_dir),
+                        [manifest.make_entry(event["event_date"], event["edinet_code"], dest.stem, metadata, written)],
+                    )
+                    saved = str(dest)
 
                 db.record_pdf_download(
                     conn, event["id"], match.disclosure_date, match.title, match.pdf_url,
-                    "downloaded", str(dest), None,
+                    "downloaded", saved, None,
                 )
                 used_pdf_urls.add(match.pdf_url)
                 stats.pdf_downloaded += 1
@@ -411,18 +459,23 @@ def main() -> None:
     client = RetryingHttpClient()
     run_started = time.monotonic()
     try:
-        process_tdnet_watch(conn, client, dates, args.force, stats, logger)
+        with open_lake("ir-disclosure-dl", "ir-disclosure", data_dir) as lake:
+            process_tdnet_watch(conn, client, dates, args.force, stats, logger)
 
-        if not args.skip_pdf:
-            elapsed = time.monotonic() - run_started
-            if elapsed < time_budget_seconds:
-                process_pdf_downloads(conn, client, data_dir, delay, stats, logger)
-            else:
-                logger.info("時間予算に達したためPDF取得は次回以降に持ち越し")
+            if not args.skip_pdf:
+                elapsed = time.monotonic() - run_started
+                if elapsed < time_budget_seconds:
+                    process_pdf_downloads(conn, client, data_dir, delay, stats, logger, lake)
+                else:
+                    logger.info("時間予算に達したためPDF取得は次回以降に持ち越し")
+            if stats.tdnet_days_failed or stats.pdf_error:
+                lake.fail()
     finally:
         client.close()
 
     message = build_slack_message(stats)
+    if lake.record_error:
+        message += f"\n⚠️ 実行記録の送信に失敗（次の実行で送る）: {lake.record_error}"
     logger.info("summary: " + message.replace("\n", " / "))
 
     report_url = upload_report_to_s3(db_path, logger)
@@ -438,6 +491,9 @@ def main() -> None:
         logger.info(f"空き容量: {free_bytes / (1024**3):.1f}GB")
     except OSError:
         pass
+
+    if lake.record_error:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

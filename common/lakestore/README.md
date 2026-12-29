@@ -1,7 +1,7 @@
 # lakestore
 
 レイクの原本の読み書きと、実行記録（目録の元）。全取り込みサービスで使う
-（[移行計画](../../docs/lake_server_migration_plan.md)の5章・6章）。`jquants-dl`と`mufg-corporate-actions`が使っている。
+（[移行計画](../../docs/lake_server_migration_plan.md)の5章・6章）。5つの取り込みサービスが使っている。
 
 ## 使い方
 
