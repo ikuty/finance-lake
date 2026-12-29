@@ -52,6 +52,7 @@ def test_fs_writes_the_file_and_no_record(tmp_path: Path) -> None:
         _put(lake)
         lake.fail()
         assert lake.exists("a.json")
+        assert not lake.as_is
     assert (tmp_path / "raw" / "a.json").read_bytes() == b"x"
     assert not (tmp_path / "spool").exists()
 
@@ -60,6 +61,7 @@ def test_fs_writes_the_file_and_no_record(tmp_path: Path) -> None:
 def test_s3_records_the_run(tmp_path: Path, env: dict[str, str], fail: bool) -> None:
     client = _create("jquants", RUNS_BUCKET)
     with open_lake("jquants-dl", "jquants", tmp_path / "raw", env) as lake:
+        assert lake.as_is
         _put(lake)
         if fail:
             lake.fail()

@@ -117,8 +117,8 @@ GitHub上のdefault branchは`main`のまま（変更していない）。PRのb
   RustFS＋DuckLakeの目録へ移し、EDINETのzipはそのまま保存する。計画は
   `docs/lake_server_migration_plan.md`（決めることは2026-12-28に決定済み）。機材全体（電源・
   バックアップ・ネットワーク・点検・Ansible）はfinance-infraの`docs/system_design.md`。段階1は適用済み
-  （2026-12-29）。ファンは年明けになるため、段階2を先に進める。(1)（#77）・(2)（#78）・(3)は実装済み（実機の
-  `lakestore.check`は未実施）。PRは次の順: (1) `common/lakestore`、
+  （2026-12-29）。ファンは年明けになるため、段階2を先に進める。(1)〜(3)（#77〜#79）と(4)は実装済み（実機の
+  `lakestore.check`は2026-12-29に合格）。PRは次の順: (1) `common/lakestore`、
   (2) `jquants-dl`・`mufg-corporate-actions`（Dockerのビルドの起点をルートに変える）、(3) `jpx-daily-pdf-dl`、
   (4) `edinet-dl`、(5) `ir-disclosure-dl`、(6) `lake-catalog`。サービスごとの書き込み鍵（自分のバケットと
   `lake-runs`）と`lake_services`ロールはfinance-infraで行う。

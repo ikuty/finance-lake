@@ -84,11 +84,11 @@ cp .env.example .env
 
 初回はGitHub Actions（CI/CD）がまだ稼働していないため、ローカルでビルドする。CI/CD構築後の
 2回目以降の更新は各サービスの`deployment_design.md`の手順（`docker pull ghcr.io/...`）に
-切り替わる。ビルドコンテキストはサービスのディレクトリ（`services/edinet-dl/`）。
+切り替わる。ビルドコンテキストはリポジトリのルート（`common/lakestore`を取り込むため）。
 
 ```
-cd /home/<user>/finance-lake/services/edinet-dl
-docker build -t edinet-dl:latest -f docker/Dockerfile .
+cd /home/<user>/finance-lake
+docker build -t edinet-dl:latest -f services/edinet-dl/docker/Dockerfile .
 ```
 
 ## 6. systemd unitの登録

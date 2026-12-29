@@ -22,7 +22,8 @@ EDINET書類一覧API・書類取得APIを日付単位で呼び出し、書類�
 ```
 cp .env.example .env
 # .env の EDINET_API_KEY に取得済みのAPIキーを設定する
-docker build -t edinet-dl:latest -f docker/Dockerfile .
+# ビルドはリポジトリのルートで行う（common/lakestoreを取り込むため）
+cd ../.. && docker build -t edinet-dl:latest -f services/edinet-dl/docker/Dockerfile .
 ```
 
 ## 初回バックフィル（手動・1回限り）
