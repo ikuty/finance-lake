@@ -35,7 +35,7 @@ jobs:
           - ir-disclosure-dl
           - jpx-daily-pdf-dl
           - jquants-dl
-          - lake-catalog
+          - lake-check
           - mufg-corporate-actions
     defaults:
       run:

@@ -113,8 +113,11 @@ GitHub上のdefault branchは`main`のまま（変更していない）。PRのb
   （2026-12-17に`finance-dwh`のdocid重複テストが失敗した原因。dwh側は#200でdocidごとに
   1行へ絞って回避済み）。取得済みの`pdf_url`を実行をまたいで除外し、題名が完全一致する開示を
   先に割り当てる修正が要る。
+- `lake-catalog`は`lake-check`に置き換えた（2026-12-30、移行計画9.3の(1)）。実行記録を読んで原本を照合する
+  だけで、DuckLake・PostgreSQLは使わない。残り: finance-infraの鍵と日次ジョブの変更（適用後にデプロイ）。
 - データレイク専用サーバー（ikutylake）への移行（2026-12-28計画、案）: 取り込みサービスと生データを
-  RustFS＋DuckLakeの目録へ移し、EDINETのzipはそのまま保存する。計画は
+  RustFSへ移し、EDINETのzipはそのまま保存する。**2026-12-30の変更案（D10）**: レイクは原本と
+  実行記録だけを持ち、目録はdwhが実行記録から作る（DuckLakeはレイクで使わない。移行計画9.3）。計画は
   `docs/lake_server_migration_plan.md`（決めることは2026-12-28に決定済み）。機材全体（電源・
   バックアップ・ネットワーク・点検・Ansible）はfinance-infraの`docs/system_design.md`。段階1は適用済み
   （2026-12-29）。ファンは年明けになるため、段階2を先に進める。段階2のコード(1)〜(6)（#77〜#81とlake-catalog）は実装済み（実機の

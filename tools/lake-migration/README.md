@@ -32,7 +32,7 @@ python3 tools/lake-migration/migrate.py --source <凍結コピー> --work ~/lake
 - `--work`には状態ファイル`migrate.db`、未送信の記録、`unknown.txt`・`failed.txt`を置く。
 - zipは同じ入力から同じバイト列になるので、やり直しても衝突しない。`repack_failed.txt`はgzのまま置いた書類と理由。
 - `failed.txt`の`conflict`は、同じキーに違う中身がもうある（並行して取り込んだ分など）。上書きしない。
-- 送ったものは実行記録（`lake-runs/migrate/`）に`origin=migrated`で残り、`lake-catalog`が目録へ入れる。
+- 送ったものは実行記録（`lake-runs/migrate/`）に`origin=migrated`で残り、`lake-check`の照合とdwhの目録の元になる。
 
 ## 全件の照合（`verify.py`）
 
@@ -40,8 +40,8 @@ python3 tools/lake-migration/migrate.py --source <凍結コピー> --work ~/lake
 zipのメンバーを比べる。標準ライブラリだけで動く。
 
 ```bash
-# ikutylake: lake-catalogで取り込んだ後、目録を書き出す
-sudo docker run --rm --network host --env-file /etc/finance-lake/lake-catalog.env lake-catalog:latest export \
+# ikutylake: 実行記録から一覧を書き出す
+sudo docker run --rm --network host --env-file /etc/finance-lake/lake-check.env lake-check:latest export \
   | gzip > catalog-export.jsonl.gz
 # 移行元のあるホスト: 上のファイルを写してから
 PYTHONPATH=common/lakestore python3 tools/lake-migration/verify.py \

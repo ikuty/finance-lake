@@ -1,0 +1,2 @@
+# S3を読み書きする（lakestoreと同じ）。
+-r ../../common/lakestore/requirements.txt
