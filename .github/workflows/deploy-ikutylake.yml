@@ -24,7 +24,7 @@ on:
           - mufg-corporate-actions
           - ir-disclosure-dl
           - jquants-dl
-          - lake-catalog
+          - lake-check
 
 jobs:
   deploy:
@@ -49,7 +49,7 @@ jobs:
           (umask 077; printf '%s\n' "$KEY" > ~/.ssh/lake-deploy)
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
           if [ "$SERVICE" = all ]; then
-            services="jpx-daily-pdf-dl edinet-dl mufg-corporate-actions ir-disclosure-dl jquants-dl lake-catalog"
+            services="jpx-daily-pdf-dl edinet-dl mufg-corporate-actions ir-disclosure-dl jquants-dl lake-check"
           else
             services="$SERVICE"
           fi

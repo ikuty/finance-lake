@@ -1,16 +1,16 @@
-name: lake-catalog - Build and push image
+name: lake-check - Build and push image
 
-# 設計: services/lake-catalog/README.md
+# 設計: services/lake-check/README.md
 # 実行先はikutylake。反映はdeploy-ikutylake.ymlで行う。
 
 on:
   push:
     branches: [main]
     paths:
-      - services/lake-catalog/**
+      - services/lake-check/**
       - common/lakestore/lakestore/**
       - common/lakestore/requirements.txt
-      - .github/workflows/lake-catalog-build-push.yml
+      - .github/workflows/lake-check-build-push.yml
 
 jobs:
   build-push:
@@ -30,6 +30,6 @@ jobs:
       - uses: docker/build-push-action@v6
         with:
           context: .
-          file: services/lake-catalog/docker/Dockerfile
+          file: services/lake-check/docker/Dockerfile
           push: true
-          tags: ghcr.io/${{ github.repository_owner }}/lake-catalog:latest
+          tags: ghcr.io/${{ github.repository_owner }}/lake-check:latest
