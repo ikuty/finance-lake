@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """移行元と目録を全件突き合わせる（移行計画9.1）。使い捨て。標準ライブラリだけで動く。
 
-目録は`lake-catalog export`で書き出したファイル（gzipでもよい）を読む。移行元の1ファイルごとに、
+目録は`lake-check export`で書き出したファイル（gzipでもよい）を読む。移行元の1ファイルごとに、
 サイズとsha256が目録と同じかを確かめる。zipに作り直したEDINETは、gzを展開した内容とzipのメンバーを比べる。
 
 | 結果 | 意味 |
@@ -192,7 +192,7 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--source", type=Path, required=True, help="移行元")
-    parser.add_argument("--export", type=Path, required=True, help="`lake-catalog export`の出力")
+    parser.add_argument("--export", type=Path, required=True, help="`lake-check export`の出力")
     parser.add_argument("--work", type=Path, required=True, help="作業用と結果の置き場")
     parser.add_argument("--only", help="1つのサービスのディレクトリだけ")
     parser.add_argument("--workers", type=int, default=4)

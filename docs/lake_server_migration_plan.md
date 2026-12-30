@@ -1,14 +1,16 @@
 # データレイク専用サーバー（ikutylake）への移行計画（2026-12-28、案）
 
 Mac Miniで動いている取り込みサービス（`services/*`）とレイクの生データを、データレイク専用
-サーバーへ移す計画。保存先はRustFS（S3互換のオブジェクトストレージ）、書き込みの記録（目録）は
-DuckLakeで持つ。あわせて、EDINETのzipを展開して1ファイルずつgzipにしている保存方式を見直す。
+サーバーへ移す計画。保存先はRustFS（S3互換のオブジェクトストレージ）で、レイクは原本と
+書き込みの記録（実行記録）だけを持つ。原本の一覧（目録）はdwhが実行記録から作る。あわせて、EDINETのzipを展開して1ファイルずつgzipにしている保存方式を見直す。
 
 **この文書は計画（案）で、まだ何も変えていない。** 決めることは2026-12-28にほぼ決まった（10章）。
+**2026-12-30の変更（D10）:** レイクは
+DuckLakeを持たない（6章）。段階3まではDuckLakeの目録を使って実施済みで、切り替える順番は9.3。
 段階ごとにPRを分けて進める。実機の変更・データの移動・タイマー時刻の変更は、各段階でユーザーの
 OKを得てから行う（ルート`CLAUDE.md`「ユーザーのOKが要る操作」）。
 
-この文書はレイクの中身（取り込みの実行場所、保存形式、RustFSのバケットとキー、DuckLakeの目録、
+この文書はレイクの中身（取り込みの実行場所、保存形式、RustFSのバケットとキー、実行記録と目録、
 過去分のコピーと照合、並行運転と切り替え、dwh側の読み方の変更）だけを扱う。機材全体のこと
 （ホストの構成と役割、電源の入り切り、ネットワークとtailnetの許可、バックアップの仕組み、点検と
 Slack通知、Ansibleの方針）はfinance-infraの`docs/system_design.md`（以下「全体設計」）にある。
@@ -22,7 +24,7 @@ Slack通知、Ansibleの方針）はfinance-infraの`docs/system_design.md`（�
 
 | 役割 | ホスト | この計画に関わる点 |
 |---|---|---|
-| lake（移行先） | ikutylake | NVMe 128GB（OS・進捗・目録のPostgreSQL）、データ用は当面2.5インチHDD 500GB（年明けにSSDへ交換、D2）。ファン未装着で無人で起動できない（H1） |
+| lake（移行先） | ikutylake | NVMe 128GB（OS・進捗・PostgreSQL）、データ用は当面2.5インチHDD 500GB（年明けにSSDへ交換、D2）。ファン未装着で無人で起動できない（H1） |
 | dwh（当面そのまま） | Mac Mini | 04:00〜06:00だけ通電。今のレイクの生データ（`/home/ikuty/finance-lake/data`）がある |
 
 移行元にはikutybackupの凍結コピー`lake-premigration-20261228`（照合済み）を使う（9.1）。
@@ -58,24 +60,25 @@ dwhはMac Mini上の`/home/ikuty/finance-lake/data`を`/lake:ro`としてマウ�
 ```
                  外部サイト（EDINET・JPX・TDnet・J-Quants・kabu.com）
                                    │
-ikutylake ──────────────────────────┼───────────────────────────────
+ikutylake（レイク: RustFSだけ）─────┼───────────────────────────────
   systemdタイマー → docker run（各取り込みサービス）
-     │ 原本を置く（PUT、検査値付き）       │ 実行ごとの書き込み記録（runs/…jsonl）
+     │ 原本を置く（PUT、検査値付き）       │ 実行ごとの書き込み記録（jsonl）
      ▼                                      ▼
-  RustFS（S3 API、データはSSD）   ←──  lake-catalog（目録ジョブ、1日1回）
-                                            │ DuckLakeへ取り込む
-                                            ▼
-                         DuckLake: カタログ=PostgreSQL（NVMe）、データ=RustFSのParquet
+  RustFS（S3 API）: ソースごとのバケット  lake-runs
+     ▲                                      │
+     └────── lake-check（照合ジョブ、1日1回）┘ 記録を読んで原本を照合し、完了の印を置く
 ───────────────────────────────────────────────────────────────────
-Mac Mini（dwh）: 目録をDuckLakeで読み取り専用に引く → 原本をS3 APIで取る → landing以降は今と同じ
-ikutybackup   : 週1回、RustFSの中身・目録・dwhのlandingを取りに行く（全体設計6章）
+dwh（当面Mac Mini）: lake-runsから原本の一覧（目録）を作る → 原本をS3 APIで取る → landing以降は今と同じ
+ikutybackup        : 週1回、RustFSの中身・dwhのlandingを取りに行く（全体設計6章）
 ```
 
 設計の考え方:
 
-- **レイクの責務は今と同じ**（取得して生データのまま置く。解釈は後段）。DuckLakeの目録は、今の
-  `ir-disclosure-dl`の目録（manifest）と同じ「何を・どこに・どの検査値で書いたか」の記録に留め、
-  書類の中身から取り出した項目は持たない。
+- **レイクは原本と実行記録を置くだけ**にする。データベースも表形式（DuckLake）も持たない。解釈や
+  「どれが最新か」の判断は、記録を読む側（dwh）がする。
+- **境界は「壊れたら何から作り直せるか」**。原本と実行記録はレイク（取り直せないものがある）。
+  記録から作れる一覧・表はすべてdwh。
+- **dwhはレイクを読むだけ**。受け渡しは原本のキー・実行記録・完了の印の3つに限る。
 - **S3 APIだけを使う**（RustFS固有の機能に頼らない）。RustFSが合わなくなったら別のS3互換の
   実装に差し替えられる。
 - **キーは今の`raw/`以下の相対パスをそのまま使う**（EDINETのCSVを除く）。移行は「パスをキーに
@@ -87,9 +90,9 @@ ikutybackup   : 週1回、RustFSの中身・目録・dwhのlandingを取りに�
 |---|---|
 | 実行方式 | 今と同じ（systemdタイマー＋`docker run --rm`、GHCRのイメージ）。Prefect等は入れない |
 | 置き場所 | ikutylakeの`/home/ikuty/finance-lake`（コード・`.env`）、進捗SQLiteとログは`/var/lib/finance-lake/<サービス>/`（NVMe） |
-| 常駐するもの | RustFSとPostgreSQL（docker compose、`restart: unless-stopped`）。取り込みサービスは今どおり常駐しない |
+| 常駐するもの | RustFS（`restart: unless-stopped`。PostgreSQLはレイクでは使わない。6章）。取り込みサービスは今どおり常駐しない |
 | 時刻 | lakeサーバーは朝だけ通電し、03:00に起動して取り込みを始め、Mac Miniの停止の後に止まる（D3・Q1）。電源の入り切りの仕組みと時刻の一覧は全体設計4章。lakeサーバー上のタイマーは、起動後すぐに取り込みが始まる時刻に置く（具体的な時刻は段階2で決める。変えるときはユーザーのOKが要る） |
-| 順番 | jpx → edinet → mufg（月曜）→ ir-disclosure → jquants → **lake-catalog（目録ジョブ）**。lake-catalogは`After=`で全サービスを待つ |
+| 順番 | jpx → edinet → mufg（月曜）→ ir-disclosure → jquants → **lake-check（照合ジョブ）**。lake-checkは`After=`で全サービスを待つ |
 | デプロイ | 今のdeployワークフロー（GitHubホストのrunner＋Tailscale＋SSH）の宛先をikutylakeに変える。Secretsとtailnetの許可の変更はユーザーが行う。ホストの土台（Docker・RustFS・PostgreSQL・unit）は全体設計8章のAnsibleで作る |
 | シャットダウン | `systemd/finance-lake-shutdown.service`はMac Mini用のまま、`After=`からレイクのサービスを外す（dwhだけを待つ）。移した後はfinance-dwh側へ移すのが自然 |
 
@@ -97,8 +100,8 @@ ikutybackup   : 週1回、RustFSの中身・目録・dwhのlandingを取りに�
 
 今は同じマシンの`After=`でdwhの変換がレイクの完了を待っている。マシンが分かれると`After=`は効かない。
 
-- lake-catalogが最後に`lake.runs`へ「その日の実行が終わった」行を書く。
-- dwhの`daily_transform`は最初に`wait_for_lake`で、その日の行があるかを30秒おきに確かめる。
+- lake-checkが最後に`lake-runs/_status/{yyyy-mm-dd}.json`（その日の完了の印）を置く。
+- dwhの`daily_transform`は最初に`wait_for_lake`で、その日の印があるかを30秒おきに確かめる。
   期限（例: 05:00）を過ぎたら、揃っている分だけで進め、レポートとSlackに「レイク未完了」と出す。
 - lakeサーバーをMac Miniより先に起動して取り込みを始めておけば、Mac Miniが起きた04:00時点で揃っていることが多く、待ちは短い。
 - lakeサーバーの停止は、Mac Miniの停止を確かめてから行う（dwhが読み終える前に止めない。全体設計4.1）。
@@ -110,10 +113,10 @@ ikutybackup   : 週1回、RustFSの中身・目録・dwhのlandingを取りに�
 | EDINET CSV（type=5） | zipを展開し1ファイルずつgzip、`XBRL_TO_CSV/`を外す | **届いたzipをそのまま**`…/csv/{docID}.zip` | 原本とバイト単位で同じ。展開・圧縮・接頭辞外しの処理が無くなる |
 | EDINET XBRL（type=1、今は取得していない） | 同上 | 取るようになったら同じくzipのまま | 同上 |
 | EDINET PDF | そのまま | そのまま | 既に圧縮済み |
-| EDINET 一覧API応答 | 同日の再実行で上書き、件数が急減したら`.bak-…`へ退避 | 取得のたびに新しいキー`response/{yyyy}/{mm}/{dd}/{取得時刻}.json`、目録で最新を指す | 上書きと退避の仕組みが要らなくなる。過去の応答も残る |
+| EDINET 一覧API応答 | 同日の再実行で上書き、件数が急減したら`.bak-…`へ退避 | 取得のたびに新しいキー`response/{yyyy}/{mm}/{dd}/{取得時刻}.json`、どれが最新かは読む側が記録の取得時刻で決める | 上書きと退避の仕組みが要らなくなる。過去の応答も残る |
 | JPXのPDF・TIF | そのまま | そのまま | 既に圧縮済み |
 | ir-disclosure PDF・iXBRL | そのまま | そのまま | 原本 |
-| ir-disclosure メタデータJSON（`{docid}.json`） | 1書類1ファイル（約4.5万） | **目録の行に入れ、ファイルは作らない**（移行期間は両方） | 書き手自身が作る情報で原本ではない。dwhは既に目録（manifest）から読んでいる |
+| ir-disclosure メタデータJSON（`{docid}.json`） | 1書類1ファイル（約4.5万） | **実行記録の`writer_meta`に入れ、ファイルは作らない**（移行期間は両方） | 書き手自身が作る情報で原本ではない。dwhは既に目録（manifest）から読んでいる |
 | J-Quants JSON、kabu.com HTML | そのまま | そのまま（zstdにしない） | 量が小さく、圧縮しても得るものが少ない。原本そのままを優先 |
 
 12/23の案ではJSON・HTMLのzstd圧縮を挙げていたが、置き場所がSSD上のオブジェクトストレージに
@@ -126,14 +129,14 @@ zipのまま保存しても、CSVのzipの中身は1〜2ファイル（実測）
 ### 4.1 過去分のEDINET（gz → zipに作り直す）
 
 過去分は届いたzipを残していない（2026-08-28に展開後削除）ため、書類ごとにgzからzipを作り直す。
-作り直したzipはEDINETの原本とバイト単位では同じにならない（目録に`repacked`と記録する）。
-2026-12-23に合意した手順で、壊れたzipを目録に載せない:
+作り直したzipはEDINETの原本とバイト単位では同じにならない（記録に`repacked`と書く）。
+2026-12-23に合意した手順で、壊れたzipを記録に載せない:
 
 1. 書類のgzを1つずつ展開し、中身のsha256・サイズを記録する。
 2. zipを書く（deflate。CSVは外した`XBRL_TO_CSV/`を戻し、今後届くzipと同じ中の構成にする）。
 3. 書いたzipを開き直し、全メンバーを展開して1の値と照合する（メンバー数・名前・sha256・サイズ）。
-4. 一致したものだけRustFSへ置き、zip自体のsha256も目録に記録する。
-5. 一致しないものはgzのまま置き（キー`…/csv/{docID}/{名前}.gz`）、目録に`repack_failed`と理由を残す。
+4. 一致したものだけRustFSへ置き、zip自体のsha256も記録する。
+5. 一致しないものはgzのまま置き（キー`…/csv/{docID}/{名前}.gz`）、記録に`repack_failed`と書く。
    dwhはこの書類だけgzとして読む。
 
 ## 5. RustFSのバケットとキー
@@ -149,37 +152,42 @@ zipのまま保存しても、CSVのzipの中身は1〜2ファイル（実測）
 | `jquants` | `{yyyy}/{mm}/{dd}/{daily_quotes,listed_master}.json` |
 | `mufg-corporate-actions` | `{yyyy}/{mm}/{dd}/{bunkatu,gensi,syougou_henkou}.html` |
 | `jquants-validate` | `fins_summary/{date}.json` |
-| `lake-runs` | `{サービス}/{yyyy}/{mm}/{dd}/{run_id}.jsonl`（実行ごとの書き込み記録。目録の元） |
-| `lake-catalog` | DuckLakeのParquet（DuckLakeが管理する。手で触らない） |
+| `lake-runs` | `{サービス}/{yyyy}/{mm}/{dd}/{run_id}.jsonl`（実行ごとの書き込み記録。目録の元）、`_status/{yyyy-mm-dd}.json`（その日の完了の印） |
 
 - 原則として上書きしない（一覧API応答も取得ごとに別キー）。書き込みは`x-amz-checksum-sha256`
   付きのPUTで、RustFS側でも検査値を照合させる。
 - RustFSは1台・1ドライブ構成になるため、ドライブ内の冗長化（イレイジャーコーディング）での
-  自動修復は無い。壊れたことの検出は目録のsha256との定期照合（7章）、修復はバックアップから行う。
+  自動修復は無い。壊れたことの検出は実行記録のsha256との定期照合（7章）、修復はバックアップから行う。
 - 待ち受けはLANとtailnetだけ（全体設計5章）。管理画面は外へ出さない。
 - バケット・鍵・権限は全体設計8章の`rustfs`ロールで作る。鍵そのものはリポジトリに入れない。
 
-## 6. DuckLakeの目録の表
+## 6. 実行記録と目録
 
-カタログDBはikutylake上のPostgreSQL（NVMe）、データの置き場は`s3://lake-catalog/`。
-スキーマ`lake`に次の表を置く。
+### 6.1 レイクが持つのは実行記録だけ
 
-| 表 | 1行の単位 | 主な列 |
-|---|---|---|
-| `runs` | 1サービスの1回の実行 | `run_id`・`service`・`started_at`・`finished_at`・`status`・`target_dates`・件数。lake-catalogの「その日の完了」行もここ（dwhが待つ対象） |
-| `documents` | 1書類（EDINETのdocID、ir-disclosureのdocid、JPXの1日1枚、J-Quantsの1日×1エンドポイント等） | `source`・`doc_id`・`file_date`・`entity_code`（edinet_code等）・`writer_meta`（JSON。書き手が知っている情報。ir-disclosureの今のメタデータJSONの中身はここ）・`first_seen_run_id` |
-| `objects` | RustFSの1オブジェクト | `bucket`・`key`・`doc_id`・`kind`（pdf/zip/json/html/tif/ixbrl/gz）・`size_bytes`・`sha256`・`fetched_at`・`run_id`・`origin`（`fetched`/`migrated`/`repacked`/`repack_failed`）・`legacy_path`（移行元のパス）・`is_latest`（一覧API応答のように同じ日に複数あるもの用） |
-| `object_members` | zipの1メンバー | `bucket`・`key`・`member_path`・`size_bytes`・`sha256`。作り直したzipの照合結果の記録を兼ね、dwhがzipの中を開かずに中身の構成を知れる |
-| `scrub_results` | 定期照合の1回×1オブジェクトの不一致 | `checked_at`・`bucket`・`key`・`expected_sha256`・`actual_sha256` |
+各取り込みサービスは、実行の最後に`lake-runs`へ書き込み記録（JSONL、1行1JSON）を置く。形式は
+`common/lakestore/lakestore/runlog.py`。
 
-書き方（推奨、決めること D4）:
+| 行 | 主な項目 |
+|---|---|
+| `run`（実行ごとに1行） | `run_id`（先頭が開始時刻）・`service`・`started_at`・`finished_at`・`status`・`target_dates`・件数 |
+| `object`（置いたオブジェクトごと） | `bucket`・`key`・`source`・`doc_id`・`file_date`・`entity_code`・`writer_meta`・`kind`・`size_bytes`・`sha256`・`fetched_at`・`origin`・`legacy_path`・`members`（zipの中身） |
 
-- 各取り込みサービスはDuckLakeに直接書かず、実行の最後に`lake-runs`へ書き込み記録（JSONL）を置く
-  だけにする（今の`manifest.py`の考え方を全サービスへ広げたもの）。依存は`boto3`だけで済む。
-- 1日1回、lake-catalog（新しいサービス）が未取り込みの記録をDuckLakeへまとめて入れる。書き手が
-  1つなので書き込みの競合が無く、1日1回のコミットで小さいParquetが増えすぎない。月1回程度
-  `ducklake_merge_adjacent_files`等で整理する。
-- 目録は`lake-runs`から作り直せる（壊れても原本と記録から復元できる）。
+決まり（読む側はこれに頼ってよい）:
+
+- 記録は書き足すだけで、置いた後は変えない。
+- 同じ`(bucket, key)`が複数の記録にあるときは、`run_id`が後のものが正しい。
+- 読む対象は`{サービス}/{yyyy}/{mm}/{dd}/*.jsonl`。`_status/`は記録ではない。
+- 項目の追加はしてよい。意味の変更と削除は`v`を上げる。
+
+### 6.2 目録（原本の一覧）はdwhが作る
+
+dwhは`lake-runs`を読んで、書類の一覧・オブジェクトの一覧・zipのメンバーの一覧を作る。「同じキーは
+後の実行」「一覧API応答は最後に取ったもの」という選び方は、dwhのモデルに置く。置き場がDuckDBの
+ファイルかDuckLakeかは、finance-dwhの設計で決める（レイクは関知しない）。DuckLakeにする場合も、
+レイクとはバケットもカタログも分ける。
+
+PostgreSQLはレイクでは要らなくなる。dwhのDuckLakeのカタログに使うかは、finance-dwhの設計で決める。
 
 ## 7. バックアップへの備えと照合
 
@@ -189,10 +197,13 @@ zipのまま保存しても、CSVのzipの中身は1〜2ファイル（実測）
 | 何を | レイク側で用意すること |
 |---|---|
 | RustFSの中身（レイクの原本） | ikutybackup用の読み取り専用のS3鍵（全バケット）。キーは書き足すだけで上書きしない（5章）ので、写しの退避フォルダがほとんど増えない |
-| 目録 | PostgreSQLの読み取り専用ロール（`pg_dump`用）。`lake-runs`はRustFSの中身として写しに入るので、目録はそこからも作り直せる（6章） |
+| 実行記録 | `lake-runs`はRustFSの中身として写しに入る。目録はここから作り直せるので、レイクのデータベースのバックアップは要らない |
 | 進捗SQLite・`.env` | 置き場所（`/var/lib/finance-lake/<サービス>/`・`/home/ikuty/finance-lake`）を読み取り専用の利用者で読めるようにする |
-| 定期照合 | lake-catalogが毎日一部（例: 全体の1/30）を読み、sha256を目録と照合して`scrub_results`へ。30日で一巡（lakeの通電中に行う） |
+| 定期照合 | lake-checkが毎日、全部の実行記録を読み、原本の1/30を読み直してsha256を照合する（30日で一巡、lakeの通電中に行う） |
+| 記録漏れの確認 | lake-checkが月1回、原本のバケットの一覧と実行記録を突き合わせ、どちらかにしか無いキーを報告する（原本を置いた直後、記録を書く前に落ちた分が見つかる） |
 
+- 照合の不一致・記録漏れ・読めない記録は、Slackとjournalに出す（表には残さない）。
+- 実行記録は目録の唯一の元になる。読めなくなった記録は、毎日の全件読みで見つけ、写しから戻す。
 - RustFSは1台・1ドライブ構成のため、壊れたことは定期照合で見つけ、修復はバックアップの写しから行う。
 - バックアップが週1回なので、lakeのディスクが壊れたときは最大で約1週間分が失われる。その分の多くは
   各サービスの遡り窓や取得元から取り直せる（EDINETはいつでも、JPXの詳細日次は直近13か月、TDnetは
@@ -205,14 +216,14 @@ zipのまま保存しても、CSVのzipの中身は1〜2ファイル（実測）
 
 | 箇所 | 変更 |
 |---|---|
-| 新規`transform/lake/`（仮） | レイクの読み口を1か所に集める。`list_documents(source, …)`（目録を引く）と`open(bucket, key)`（S3 APIで取る）。`fs`版は今のパス操作をそのまま包む |
+| 新規`transform/lake/`（仮） | レイクの読み口を1か所に集める。`list_documents(source, …)`（`lake-runs`から作った目録を引く）と`open(bucket, key)`（S3 APIで取る）。`fs`版は今のパス操作をそのまま包む |
 | `load_edinet.py`の`disk_dates`等の日付判定（4本） | 目録の`documents.file_date`から得る（ディレクトリを並べない） |
 | `fdw/edinet_csv_fdw.py` | `iter_csv_files`は目録の`objects`（kind=zip、未修復のgzも）から、`provenance_from_path`は目録の列から、`iter_data_rows`はzipのメンバーを開いて読む（gzの書類は今の処理） |
 | ir-disclosureの3本＋`lake_ir_index.py` | 目録（manifest）の代わりに`documents.writer_meta`を読む。PDF・iXBRLはS3 APIで取る |
 | JPX・mufgのloader | PDF・HTMLをS3 APIで取る（pdfplumber・PyMuPDF・BeautifulSoupには一時ファイルかバイト列で渡す） |
-| dbtの4モデル（globで読むもの） | DuckDBの`httpfs`で`s3://jquants/*/*/*/daily_quotes.json`等に変える（RustFS向けのS3シークレット：エンドポイント・パス形式）。一覧API応答は目録の`is_latest`を通して読む |
+| dbtの4モデル（globで読むもの） | DuckDBの`httpfs`で`s3://jquants/*/*/*/daily_quotes.json`等に変える（RustFS向けのS3シークレット：エンドポイント・パス形式）。一覧API応答は、目録で最後に取ったものを選んで読む |
 | `daily_transform` | 最初に`wait_for_lake`（3.1）を足す |
-| 認証 | dwh用の読み取り専用のS3鍵とPostgreSQLの読み取り専用ロールを`.env`に置く |
+| 認証 | dwh用の読み取り専用のS3鍵と`lake-runs`の読み取り権限を`.env`に置く |
 | compose | `/lake:ro`のマウントは切り替え後に外す（戻し用に、しばらくは残す） |
 
 landing以降（Parquet・dbt・mart）は変えない。
@@ -222,13 +233,15 @@ landing以降（Parquet・dbt・mart）は変えない。
 | 段階 | やること | 終わりの確認 | ユーザーのOK |
 |---|---|---|---|
 | 0 | 機材の準備（全体設計10章）: データ用ディスク、ファン問題の解消（無人で起動できること） | 再起動してBIOS画面で止まらない | 購入・設定 |
-| 1 | ikutylakeとikutybackupの土台をAnsibleのplaybookで作る（全体設計8章）: Docker、RustFS、PostgreSQL、DuckLakeの初期化、バケットと鍵（5章）、nftables、バックアップ。playbookはfinance-infraへのPRで見てから、ユーザーが実行する | テスト用バケットでPUT→GET→sha256一致、ikutybackupへの同期、playbookを2回続けて流して2回目に変更が出ない | PRのマージ・実機の変更 |
+| 1 | ikutylakeとikutybackupの土台をAnsibleのplaybookで作る（全体設計8章）: Docker、RustFS、PostgreSQL、バケットと鍵（5章）、nftables、バックアップ。playbookはfinance-infraへのPRで見てから、ユーザーが実行する | テスト用バケットでPUT→GET→sha256一致、ikutybackupへの同期、playbookを2回続けて流して2回目に変更が出ない | PRのマージ・実機の変更 |
 | 2 | finance-lakeのコード: S3へ書く層（今のファイル書き込みも残す）、書き込み記録、lake-catalog、EDINETのzipそのまま保存。テストは模擬のS3で | CI | PRのマージ |
 | 3 | 過去分の移行（9.1） | 件数・バイト数・sha256が全件一致、作り直しに失敗した一覧 | データの移動 |
 | 4 | 並行運転（決めること D5）: ikutylakeでも日次取り込みを動かし、Mac Miniの結果と比べる | 同じ日の書類の集合が一致、PDFはsha256一致、CSVはzipのメンバーとgzの中身が一致 | タイマーの追加 |
 | 5 | finance-dwhのコード（8章）。並行運転中に`LAKE_BACKEND=s3`で1回だけ動かし、`fs`の結果と比べる | landingの日付ごとの行数が一致、dbtのテストが通る | PRのマージ・デプロイ |
 | 6 | 切り替え（9.2） | 切り替え後3日、martが毎朝更新される | 切り替え |
 | 7 | 後片付け: Mac Mini上のレイクの生データを、決めた期間（D8）の後に消す。レイクのタイマーとunitを外す | 消す前にバックアップとの一致を確認 | 削除 |
+
+段階4（並行運転）の前に、9.3の(1)(2)を済ませる。
 
 ### 9.1 過去分の移し方と照合
 
@@ -255,6 +268,8 @@ landing以降（Parquet・dbt・mart）は変えない。
 移行ツールはikutybackupで動かす（移行元がそのディスクにある）。移行の間だけの書き込み鍵を作り、終わったら消す。
 どの分類にも当てはまらないファイルは、黙って飛ばさず一覧にして報告する。
 
+段階3は2026-12-30に完了した（当時はDuckLakeの目録に取り込んで照合した。`ok` 800,417、欠け・不一致0）。
+
 PRは次の順: (1) lake-catalogの大量の取り込み、(2) そのまま写すツール、(3) EDINETのzipの作り直し、
 (4) 全件の照合、(5) 鍵と実行の準備（finance-infra）。
 
@@ -276,6 +291,18 @@ PRは次の順: (1) lake-catalogの大量の取り込み、(2) そのまま写�
    取り直される。窓を超えた場合は、ikutylakeに入った分を`fs`のパスへ書き戻すスクリプトで埋める
    （キーが今のパスと同じなので機械的に写せる。EDINETのzipはgzへ展開し直す）。
 
+### 9.3 DuckLakeの目録から実行記録だけにする手順（D10）
+
+原本と実行記録はそのまま使う。並行運転（段階4）の前に(1)(2)を済ませる。
+
+1. finance-lake: `lake-catalog`を`lake-check`に置き換える（照合、記録漏れの確認、完了の印、`export`）。
+   DuckDB・DuckLake・PostgreSQLへの依存を外す。`export`の出力の形は変えない（移行の照合ツールが使う）。
+2. finance-infra: `lake_services`と鍵の権限を合わせる（`lake-runs/_status/`への書き込み、`lake-catalog`
+   バケットへの書き込みをやめる）。全体設計の該当箇所を直す。
+3. finance-dwh: `lake-runs`から目録を作る（段階5に含める）。
+4. 後片付け: 使わなくなった`lake-catalog`バケットとDuckLakeのカタログDBを消す。PostgreSQLをdwhで
+   使わないなら、それも外す。**消す前にユーザーに確認する。**
+
 ## 10. 決めること
 
 ### 10.1 決まったこと（2026-12-28、ユーザーの回答）
@@ -285,19 +312,21 @@ P1〜P4・M1〜M2・O1〜O4）は全体設計11.1にある。
 
 | # | 項目 | 決定 |
 |---|---|---|
-| D1 | 目録の技術 | DuckLake（「DuckFS」ではない） |
+| D1 | 目録の技術 | DuckLake（「DuckFS」ではない）→ D10で変更 |
 | D2 | データ用ディスク | 当面は今のHDDで始める。年明けにSSDを発注し、届いたらデータをコピーして交換する（作り直しはしない） |
-| D4 | 目録の書き方 | 案A: 各サービスは実行記録をRustFSに置き、目録ジョブ（lake-catalog）が1日1回DuckLakeへまとめて登録する |
+| D4 | 目録の書き方 | 案A: 各サービスは実行記録をRustFSに置き、目録ジョブ（lake-catalog）が1日1回DuckLakeへまとめて登録する → 前半はそのまま、後半はD10で変更 |
 | D5 | 並行運転 | 年明けの営業日から1週間 |
-| D6 | ir-disclosureのメタデータJSON | 案A: 目録の行に入れ、ファイルは作らない（移行期間は両方） |
+| D6 | ir-disclosureのメタデータJSON | 案A: 実行記録（目録の行）に入れ、ファイルは作らない（移行期間は両方） |
 | D7 | JSON・HTMLの圧縮 | しない |
 | D8 | 切り替え後にMac Mini上のレイクを残す期間 | 4週間 |
 | D9 | 過去に取ったEDINETのXBRL | 移す。書類ごとのzipに作り直す（2026-12-29、9.1） |
+| D10 | 目録の持ち主 | レイクはRustFS（原本と実行記録）だけ。目録はdwhが実行記録から作り、DuckLakeはdwhで使う（2026-12-30） |
 
 ### 10.2 まだ決まっていないこと・残っている前提
 
 | # | 項目 | 内容 |
 |---|---|---|
+| H2 | 照合ジョブの名前 | `lake-check`への改名を推奨（目録を持たなくなるため）。改名しない場合は`lake-catalog`のまま中身だけ替える |
 | H1 | lakeサーバーの無人起動 | ファン未装着でBIOS画面に止まる（2026-12-28時点）。朝だけ通電の前提なので、並行運転（段階4）より前に解消が要る。段階1〜3は人がいるときに起動して進められる |
 | — | lakeサーバー上のタイマーの時刻 | 03:00起動の後、取り込みを始める時刻（段階2で決める） |
 | — | 取り直せない時期が出るデータ | バックアップが週1回のため。段階2で確かめる（7章） |
@@ -310,9 +339,9 @@ lakeサーバーのOSより上の構成は、finance-infraのAnsibleのplaybook�
 | ロール | この計画の参照先 |
 |---|---|
 | `rustfs` | バケットと鍵、権限（5章） |
-| `postgresql`・`ducklake_catalog` | 目録の表と、書き手・読み手のロール（6章） |
-| `lake_services` | 取り込みサービスの置き場所・順番・lake-catalog（3章） |
-| `backup_pull` | レイク側が用意する読み取り専用の鍵・ロール（7章） |
+| `postgresql` | レイクでは使わない（6章）。dwhで使うかが決まるまで残す（9.3） |
+| `lake_services` | 取り込みサービスの置き場所・順番・lake-check（3章） |
+| `backup_pull` | レイク側が用意する読み取り専用の鍵（7章） |
 
 取り込みサービスのイメージは今どおりdeployワークフローで入れる（Ansibleはイメージを扱わない）。
 
@@ -320,7 +349,7 @@ lakeサーバーのOSより上の構成は、finance-infraのAnsibleのplaybook�
 
 - finance-infraの`docs/system_design.md`（機材全体の設計。ホスト・電源・ネットワーク・バックアップ・点検・Ansible）
 
-- 2026-12-23の検討（チャンネルの記録）: RustFS＋DuckLake、EDINETは今後zipのまま、過去分は照合つきで作り直す
+- 2026-12-23の検討（チャンネルの記録）: RustFS＋DuckLake（D10で変更）、EDINETは今後zipのまま、過去分は照合つきで作り直す
 - `services/edinet-dl/docs/file_download_design.md`（今の保存方式と、zip展開にした2026-08-28の判断）
 - `services/ir-disclosure-dl/README.md`（目録、manifest）
 - `docs/backup_runbook.md`（今のバックアップ）

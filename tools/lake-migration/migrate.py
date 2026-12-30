@@ -3,7 +3,7 @@
 
 1ファイルごとに: 読んでsha256を計算 → 検査値付きでPUT → HEADで確認（lakestore）→ 実行記録に
 `origin=migrated`と`legacy_path`を書く。`--chunk`件ごとに実行記録を`lake-runs`へ送り、送れた分を
-状態ファイル（SQLite）に記録する。中断しても同じコマンドで続きから進む。目録へはlake-catalogが入れる。
+状態ファイル（SQLite）に記録する。中断しても同じコマンドで続きから進む。実行記録がlake-checkの照合とdwhの目録の元になる。
 
 EDINETのCSV・XBRL（展開して1ファイルずつgzipにしたもの）は、書類ごとにzipへ作り直す（移行計画4.1）:
 gzを展開してsha256を記録 → zipを作る → 開き直して全メンバーを照合 → 一致したものだけ置く

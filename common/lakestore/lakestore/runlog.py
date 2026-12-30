@@ -1,4 +1,4 @@
-"""1回の実行の書き込み記録（JSONL）。lake-catalogがこれをDuckLakeの表へ取り込む。
+"""1回の実行の書き込み記録（JSONL）。lake-checkの照合とdwhの目録の元。
 
 書くたびにローカル（spool）へ追記してfsyncし、終了時に`lake-runs`バケットへ置く。途中で落ちた
 実行の記録はspoolに残り、次の実行の開始時に`status=aborted`として置く。
