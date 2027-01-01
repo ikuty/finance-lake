@@ -51,3 +51,22 @@ PYTHONPATH=common/lakestore python3 tools/lake-migration/verify.py \
 `missing`と`mismatch`が0件になれば合格。`superseded`は、同じキーを日次の取り込みが書き換えたもので、
 一覧（`superseded.txt`）の中身を見て判断する。
 
+## 並行運転の突き合わせ（段階4、`parallel.py`）
+
+指定した期間（原本の日付）について、Mac Miniの`data/`とikutylakeの実行記録を比べる。読み取りだけ。
+比べ方と結果の意味は`parallel.py`の冒頭を参照。`same`以外があれば終了コード1。
+
+Mac Miniで、`parallel.py`と`services/lake-check/scripts/lake_check.py`を同じディレクトリに置き、
+`boto3`と`lakestore`が入っている取り込みのイメージで動かす。鍵はdwh用の読み取り専用の鍵
+（`finance-dwh`の`compose/.env`の`LAKE_S3_*`）を使う。
+
+```bash
+grep '^LAKE_S3_' /home/ikuty/finance-dwh/compose/.env | (umask 077; cat > /tmp/parallel-tool/env)
+docker run --rm --env-file /tmp/parallel-tool/env -e PYTHONPATH=/app:/tool -e PYTHONDONTWRITEBYTECODE=1 \
+  -v /tmp/parallel-tool:/tool:ro -v /home/ikuty/finance-lake/data:/data:ro \
+  --entrypoint python ghcr.io/ikuty/jquants-dl:latest \
+  /tool/parallel.py --data /data --from 2027-01-04 --to 2027-01-08
+rm /tmp/parallel-tool/env
+```
+
+`only_mac`・`only_lake`は、2台の取り込みを動かした時刻の違いでも出る（後から動かした側にだけある日付）。
