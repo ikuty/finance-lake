@@ -70,3 +70,23 @@ rm /tmp/parallel-tool/env
 ```
 
 `only_mac`・`only_lake`は、2台の取り込みを動かした時刻の違いでも出る（後から動かした側にだけある日付）。
+
+## 切り替えのときの差分（`sync.py`）
+
+指定した期間のうち、Mac Miniにだけある原本をikutylakeへ写す（移行計画9.2の手順1）。ikutylakeに
+既にあるものは、中身が違っても上書きしない。`parallel.py`と同じく、`sync.py`・`parallel.py`・
+`migrate.py`・`lake_check.py`を同じディレクトリに置いて、取り込みのイメージで動かす。
+
+1. `--dry-run`で送るものを確かめる。鍵はdwh用の読み取り専用の鍵でよい。
+2. 送るときは移行用の鍵（`lake-migrate`。finance-infraの`lake_migration_s3_secret`を設定している間だけ
+   ある。**切り替えが終わるまで空にしない**）を`env`に書く。
+
+```bash
+docker run --rm --env-file /tmp/parallel-tool/env -e PYTHONPATH=/app:/tool -e PYTHONDONTWRITEBYTECODE=1 \
+  -v /tmp/parallel-tool:/tool:ro -v /home/ikuty/finance-lake/data:/data:ro -v /home/ikuty/lake-sync:/work \
+  --entrypoint python ghcr.io/ikuty/jquants-dl:latest \
+  /tool/sync.py --data /data --from 2026-12-20 --to <切り替えの日> --work /work --dry-run
+```
+
+期間は、凍結コピー（2026-12-28）より前まで少し広げる（各サービスの遡り窓で、後から増える分があるため）。
+Mac Miniの取り込みのタイマーを止めてから送る。

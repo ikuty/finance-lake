@@ -131,7 +131,10 @@ GitHub上のdefault branchは`main`のまま（変更していない）。PRのb
   写すツール（`tools/lake-migration`）、(3)EDINETのzipの作り直し、(4)全件の照合は実装済み。
   段階5（dwhの`s3`対応）は実装・デプロイ済みで、2027-01-01に`s3`で日次フローを1回通した
   （本番はまだ`fs`）。段階4（並行運転、2027-01-04の週から）は、`tools/lake-migration/parallel.py`で
-  Mac Miniとikutylakeを突き合わせる。残り: ikutylakeの無人起動（H1）とタイマーの有効化（finance-infra）。
+  Mac Miniとikutylakeを突き合わせる。ikutylakeの無人起動（H1）、
+  03:05のタイマー、毎朝の電源の入り切りは2027-01-01に済んだ。切り替えの差分は同じ場所の`sync.py`で写す
+  （実データでは未実行）。移行用の鍵`lake-migrate`は切り替えが終わるまで残す。進捗SQLiteは差分を写した後に
+  Mac Miniのもので置き換える案（未確定。保存されたパスが`s3`で問題ないかは未確認）。
 - マージ済みの作業ブランチ（5本、2026-09〜11）と、`services/jquants-validate`の
   調査用スクリプト（`scratch_*.py`）を整理する。
 
