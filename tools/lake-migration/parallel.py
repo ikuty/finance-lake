@@ -119,6 +119,8 @@ class Comparison:
         self.db = index.db
         self.lake = lake
         self.report = Report()
+        # Mac Miniにだけあるものと、そのファイル（sync.pyが送る）。
+        self.only_mac: dict[Where, list[Path]] = {}
         # 期間内のikutylake側。値は実際のキー（一覧APIの応答は最後に取ったもの）。
         self.keys: dict[Where, str] = {}
         for bucket, key in self.db.execute("SELECT bucket, key FROM objects ORDER BY key").fetchall():
@@ -172,8 +174,12 @@ class Comparison:
             else:
                 plain[bucket, relative] = path
         for where, path in plain.items():
+            if where not in self.keys:
+                self.only_mac[where] = [path]
             self.report.add(self._file(where, path) if where in self.keys else "only_mac", where)
         for where, files in zips.items():
+            if where not in self.keys:
+                self.only_mac[where] = [path for _, path in files]
             self.report.add(self._zip(where, files) if where in self.keys else "only_mac", where)
         for where in sorted(set(self.keys) - set(plain) - set(zips)):
             self.report.add("only_lake", where)
