@@ -1,7 +1,7 @@
 [tool.mypy]
 python_version = "3.12"
 strict = true
-files = ["migrate.py", "verify.py", "tests"]
+files = ["migrate.py", "verify.py", "parallel.py", "tests"]
 mypy_path = "../../common/lakestore:../../services/lake-check/scripts"
 
 [[tool.mypy.overrides]]

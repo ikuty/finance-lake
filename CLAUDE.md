@@ -129,6 +129,9 @@ GitHub上のdefault branchは`main`のまま（変更していない）。PRのb
   Mac Miniへの反映（`fs`のまま）とikutylakeへのイメージの配置は2026-12-29に済んだ。
   段階3（過去分の移行）に着手した。分け方と扱いは移行計画9.1。(1)lake-catalog（#88）と(2)そのまま
   写すツール（`tools/lake-migration`）、(3)EDINETのzipの作り直し、(4)全件の照合は実装済み。
+  段階5（dwhの`s3`対応）は実装・デプロイ済みで、2027-01-01に`s3`で日次フローを1回通した
+  （本番はまだ`fs`）。段階4（並行運転、2027-01-04の週から）は、`tools/lake-migration/parallel.py`で
+  Mac Miniとikutylakeを突き合わせる。残り: ikutylakeの無人起動（H1）とタイマーの有効化（finance-infra）。
 - マージ済みの作業ブランチ（5本、2026-09〜11）と、`services/jquants-validate`の
   調査用スクリプト（`scratch_*.py`）を整理する。
 
